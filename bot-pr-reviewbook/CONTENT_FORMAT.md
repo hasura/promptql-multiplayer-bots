@@ -31,18 +31,16 @@ The bot writes one JSON file, `authored.json`. `tools/assemble.py` combines it w
   "should": ["Behaviour the PR must deliver."],
   "shouldNot": ["Things it deliberately does not do."],
   "quote": "A short exact quotation from the PR description.",
-  "answered": [{"q": "A question a reviewer might ask", "a": "How the description answers it"}],
-  "reviewerNotes": ["Decisions or doubts the reviewer should weigh."],
-  "diagrams": []
+  "answered": [{"q": "A question a reviewer might ask", "a": "How the description answers it"}]
 }
 ```
 
-`heading` and `summary` are required. The complete PR description is shown automatically.
+`heading` and `summary` are required. The complete PR description is shown automatically. A reviewbook has no diagrams or reviewer notes: `reviewerNotes`, and `diagrams` on the purpose, a group or a step, are refused.
 
 ## groups
 
 ```json
-{"id": "A", "title": "Short title", "why": "The problem this group solves.", "uses": ["B"], "diagrams": []}
+{"id": "A", "title": "Short title", "why": "The problem this group solves.", "uses": ["B"]}
 ```
 
 Labels are A, B, C… in order unless `label` is given. `uses` lists groups this one builds on.
@@ -63,12 +61,11 @@ Labels are A, B, C… in order unless `label` is given. `uses` lists groups this
       {"title": "Check the declared size before reading the body", "body": "Why, and what to change.",
        "draft": "Suggested GitHub comment", "file": "src/upload.py", "line": 9}
     ]
-  },
-  "diagrams": []
+  }
 }
 ```
 
-`id`, `title`, `why` and `verdict` are required. An `id` is 1 to 80 letters, digits, `-`, `_` or `.`, starting with a letter or digit. `scope`, `ledger`, `review-result` and `verification`, and ids starting with `verdict-`, `group-`, `diagram-`, `block-`, `code-`, `cmt-` or `review-map`, are reserved for the page. `title` and `why` are text. `label` overrides the automatic label. Labels are `A.1`, `A.2`… within a group, or `1`, `2`… without groups.
+`id`, `title`, `why` and `verdict` are required. An `id` is 1 to 80 letters, digits, `-`, `_` or `.`, starting with a letter or digit. `scope`, `ledger`, `review-result` and `verification`, and ids starting with `verdict-`, `group-`, `block-`, `code-`, `cmt-` or `review-map`, are reserved for the page. `title` and `why` are text. `label` overrides the automatic label. Labels are `A.1`, `A.2`… within a group, or `1`, `2`… without groups.
 
 The verdict closes the step:
 
@@ -198,26 +195,6 @@ Every changed file without a text diff (binary, symlink, submodule, mode-only):
 {"file": "docs/diagram.png", "kind": "binary", "step": "docs", "summary": "What changed.", "reviewed": false, "evidence": "How it was checked, if it was."}
 ```
 
-## diagrams
-
-Allowed on `purpose`, groups and steps. Boxes sit on a grid; arrows join boxes.
-
-```json
-{
-  "id": "upload-path",
-  "title": "The upload path, before and after",
-  "caption": "Optional one-line guide.",
-  "nodes": [
-    {"id": "upload", "label": "upload()", "detail": "Short description", "file": "src/upload.py", "step": "reject", "status": "changed", "col": 1, "row": 0}
-  ],
-  "edges": [
-    {"id": "e1", "from": "client", "to": "upload", "label": "attachment", "status": "same"}
-  ]
-}
-```
-
-`status` is `new`, `changed`, `removed` or `same`. `col` and `row` start at 0; two boxes cannot share a cell. `step` links a box to the step that implements it. Diagram ids are unique across the reviewbook.
-
 ## result and verification
 
 ```json
@@ -245,6 +222,6 @@ Allowed on `purpose`, groups and steps. Boxes sit on a grid; arrows join boxes.
 | `reviewbook_comments` | `app/reviewbook_actions.py` | Comments: anchor, text, status, and for code lines the file, side, line numbers, exact code and revision |
 | `reviewbook` | `app/reviewbook.run.json` | The interface |
 
-Comment anchors: a step id, `verdict-<step>`, `scope`, `ledger`, `review-result`, `verification`, `code-<file>-R<new line>` or `-L<old line>`, `file-<block>` for a file's explanation, `item-<block>:<item>` for an item, and `dg:<diagram>:node:<id>` or `dg:<diagram>:edge:<id>`.
+Comment anchors: a step id, `verdict-<step>`, `scope`, `ledger`, `review-result`, `verification`, `code-<file>-R<new line>` or `-L<old line>`, `file-<block>` for a file's explanation, and `item-<block>:<item>` for an item.
 
 `<block>` is `<step id>:<path>` with the path percent-encoded, or `h-` and a SHA-1 hash of that when it is longer than 300 characters. `<item>` is `new:` or `old:` (for a `removed` item) and the item's percent-encoded name, or a hash of the name when it is longer than 200 characters. Both depend only on what the step, file and item are, so comments and reviewed marks stay attached when blocks are added, removed or reordered.

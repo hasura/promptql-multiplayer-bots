@@ -400,17 +400,21 @@ class AssembleTest(unittest.TestCase):
         ledger = {f["path"]: f for f in content["files"]}
         self.assertEqual(ledger["docs/limits.md"]["previous"], "docs/size-limits.md")
 
-    def test_diagram_must_reference_real_steps(self):
+    def test_diagrams_and_reviewer_notes_are_refused(self):
         authored = copy.deepcopy(self.authored)
-        authored["purpose"]["diagrams"][0]["nodes"][1]["step"] = "nope"
-        _, _, problems = self.run_assemble(authored=authored)
-        self.assertProblem(problems, "unknown step 'nope'")
-
-    def test_diagram_edges_must_connect_nodes(self):
-        authored = copy.deepcopy(self.authored)
-        authored["purpose"]["diagrams"][0]["edges"][0]["to"] = "missing"
-        _, _, problems = self.run_assemble(authored=authored)
-        self.assertProblem(problems, "must connect existing nodes")
+        authored["purpose"]["reviewerNotes"] = ["Weigh this."]
+        authored["purpose"]["diagrams"] = []
+        authored["groups"][0]["diagrams"] = []
+        authored["steps"][0]["diagrams"] = []
+        content, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "purpose.reviewerNotes is not read")
+        self.assertProblem(problems, "purpose: diagrams are not read")
+        self.assertProblem(problems, f"group {authored['groups'][0]['id']!r}: diagrams are not read")
+        self.assertProblem(problems, f"step {authored['steps'][0]['id']!r}: diagrams are not read")
+        content, _, _ = self.run_assemble()
+        self.assertNotIn("diagrams", content["purpose"])
+        self.assertNotIn("reviewerNotes", content["purpose"])
+        self.assertTrue(all("diagrams" not in x for x in content["steps"] + content["groups"]))
 
     def test_serves_must_name_a_step(self):
         authored = copy.deepcopy(self.authored)

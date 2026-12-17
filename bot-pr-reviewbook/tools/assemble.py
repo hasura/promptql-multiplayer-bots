@@ -18,7 +18,7 @@ removed or changed item; test cases are complete, name tests found at the
 revisions their change implies, and report results only from a run recorded at
 the head;
 each step has a verdict;
-generated and non-text changes are labelled; diagrams reference real steps. With --upload, the content is stored as the `reviewbook_content`
+generated and non-text changes are labelled. With --upload, the content is stored as the `reviewbook_content`
 artifact and empty reviewer-state/comment artifacts are created if missing.
 
 Python standard library only.
@@ -38,7 +38,6 @@ import urllib.error
 import urllib.request
 
 HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-NODE_STATUSES = {"new", "changed", "removed", "same"}
 GENERATED_STATUSES = {"verified", "partly", "unverified"}
 NON_TEXT_KINDS = {"binary", "mode", "symlink", "submodule", "other"}
 # Removed lines in these kinds of file must be explained by a removed or changed item.
@@ -165,7 +164,7 @@ def text_list(value, where, problems):
 STEP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 # Step ids share the page's id and comment-anchor space with these sections and generated prefixes.
 RESERVED_STEP_IDS = {"scope", "ledger", "review-result", "verification"}
-RESERVED_STEP_PREFIXES = ("verdict-", "group-", "diagram-", "block-", "code-", "cmt-", "review-map")
+RESERVED_STEP_PREFIXES = ("verdict-", "group-", "block-", "code-", "cmt-", "review-map")
 MAX_ANCHOR = 300
 MAX_ITEM_KEY = 200
 
@@ -670,7 +669,6 @@ def assemble(snapshot, authored, thread_id=None):
             "title": as_text(g.get("title")),
             "why": as_text(g.get("why")),
             "uses": text_list(g.get("uses"), f"group {g.get('id')!r} uses", problems),
-            "diagrams": g.get("diagrams", []),
         })
     glabel = {g["id"]: g["label"] for g in out_groups}
     counters = collections.Counter()
@@ -704,8 +702,7 @@ def assemble(snapshot, authored, thread_id=None):
         item = {
             "id": s.get("id"), "label": label, "group": gid,
             "title": as_text(s.get("title")), "why": as_text(s.get("why")),
-            "serves": serves, "verdict": verdict,
-            "diagrams": s.get("diagrams", []), "blocks": [],
+            "serves": serves, "verdict": verdict, "blocks": [],
         }
         out_steps.append(item)
         by_id[item["id"]] = item
@@ -952,52 +949,17 @@ def assemble(snapshot, authored, thread_id=None):
         if not s["blocks"]:
             problems.append(f"step {s['id']!r} shows no changes; every step needs at least one change")
 
-    diagram_ids = set()
     purpose = authored.get("purpose") or {}
     for key in ("heading", "summary"):
         if not purpose.get(key):
             problems.append(f"purpose.{key} is required")
-    def check_diagrams(owner, diagrams):
-        for dg in diagrams or []:
-            did = dg.get("id")
-            if not did or did in diagram_ids:
-                problems.append(f"diagram ids must be unique and non-empty ({owner})")
-                continue
-            diagram_ids.add(did)
-            if not str(dg.get("title", "")).strip():
-                problems.append(f"diagram {did} needs a title")
-            nodes = dg.get("nodes") or []
-            nids = [n.get("id") for n in nodes]
-            if not nodes or len(nids) != len(set(nids)):
-                problems.append(f"diagram {did}: nodes must exist and have unique ids")
-            cells = set()
-            for n in nodes:
-                if n.get("status", "same") not in NODE_STATUSES:
-                    problems.append(f"diagram {did} node {n.get('id')}: status must be one of {sorted(NODE_STATUSES)}")
-                if not isinstance(n.get("col"), int) or not isinstance(n.get("row"), int) or n["col"] < 0 or n["row"] < 0:
-                    problems.append(f"diagram {did} node {n.get('id')}: col and row must be non-negative integers")
-                elif (n["col"], n["row"]) in cells:
-                    problems.append(f"diagram {did} node {n.get('id')}: two nodes share one grid cell")
-                else:
-                    cells.add((n["col"], n["row"]))
-                if n.get("step") and n["step"] not in by_id:
-                    problems.append(f"diagram {did} node {n.get('id')}: unknown step {n['step']!r}")
-                if not str(n.get("label", "")).strip():
-                    problems.append(f"diagram {did} node {n.get('id')}: needs a label")
-            eids = []
-            for e in dg.get("edges") or []:
-                eids.append(e.get("id"))
-                if e.get("from") not in nids or e.get("to") not in nids:
-                    problems.append(f"diagram {did} edge {e.get('id')}: must connect existing nodes")
-                if e.get("status", "same") not in NODE_STATUSES:
-                    problems.append(f"diagram {did} edge {e.get('id')}: invalid status")
-            if len(eids) != len(set(eids)) or not all(eids):
-                problems.append(f"diagram {did}: edges need unique ids")
-    check_diagrams("purpose", purpose.get("diagrams"))
-    for g in out_groups:
-        check_diagrams("group " + str(g["id"]), g["diagrams"])
-    for s in out_steps:
-        check_diagrams("step " + str(s["id"]), s["diagrams"])
+    # Diagrams and reviewer notes are no longer part of a reviewbook; refuse them rather than drop them silently.
+    if "reviewerNotes" in purpose:
+        problems.append("purpose.reviewerNotes is not read; remove it")
+    for owner, x in [("purpose", purpose)] + [(f"group {g.get('id')!r}", g) for g in groups if isinstance(g, dict)] \
+            + [(f"step {s.get('id')!r}", s) for s in steps if isinstance(s, dict)]:
+        if "diagrams" in x:
+            problems.append(f"{owner}: diagrams are not read; remove them")
 
     raw_ver = authored.get("verification")
     if raw_ver is not None and not isinstance(raw_ver, dict):
@@ -1067,7 +1029,6 @@ def assemble(snapshot, authored, thread_id=None):
             "heading": purpose.get("heading", ""), "summary": purpose.get("summary", []),
             "should": purpose.get("should", []), "shouldNot": purpose.get("shouldNot", []),
             "quote": purpose.get("quote", ""), "answered": purpose.get("answered", []),
-            "reviewerNotes": purpose.get("reviewerNotes", []), "diagrams": purpose.get("diagrams", []),
             "description": pr.get("body") or "",
         },
         "groups": out_groups,

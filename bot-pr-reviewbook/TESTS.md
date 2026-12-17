@@ -21,7 +21,7 @@ python3 tools/assemble.py --snapshot sample/snapshot.json --authored sample/auth
 7. Keeps generated lines in the review and refuses `verified` without command and evidence.
 8. Requires an entry for a binary or mode-only change and reports it when not reviewed.
 9. Reads a renamed file's original under its old path.
-10. Rejects diagrams that point at unknown steps or join missing boxes, and `serves` links to unknown steps.
+10. Refuses `diagrams` and `reviewerNotes`, and `serves` links to unknown steps.
 11. Rejects a step that shows no changes.
 12. Numbers diff lines correctly.
 13. Passes related pull request links through to the page.
@@ -50,7 +50,7 @@ Build the interface with the sample content and check, at desktop and phone widt
 6. The arrow in a file's title bar collapses and expands it. Test, generated and documentation files start collapsed. Mark file reviewed at a file's end collapses it (only this step's part when the file appears in several steps, as `src/upload.py` does), shows Reviewed in its title bar and moves keyboard focus to the file's arrow; jumping to a line in a collapsed file opens it and lands below the title bar.
 7. The generated file shows its verification and its lines; the binary change is flagged not reviewed.
 8. A renamed file's complete-file view switches between the PR and original versions.
-9. The + on a code line opens a comment box under that line; diagram boxes and arrows open comment boxes.
+9. The + on a code line opens a comment box under that line.
 10. Navigation highlights the current step and shows reviewed and comment counts.
 11. Mark reviewed, theme, resolve, reopen and delete work and persist.
 12. Send posts one message to the bot listing each comment with its code and revision.

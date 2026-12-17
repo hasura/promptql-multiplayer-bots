@@ -28,11 +28,10 @@ For a feature, describe the capability being enabled; do not invent a previous b
 
 ## Fit the structure to the pull request
 
-- The purpose section comes first: what the PR should do, what it should not do, questions the description already answers, and points the reviewer should decide.
+- The purpose section comes first: what the PR should do, what it should not do, and questions the description already answers.
 - Order changes the way a person understands them, not in file order. A small fix may be one step with no groups. Use groups only when they help. There is no fixed number of steps.
 - Each step: the problem-first explanation; its files, with supporting test, documentation and generated files in the same step; and a verdict that closes it.
 - Explain every block of code, including test and configuration blocks, as described in Explain the code below.
-- Use diagrams wherever they make a flow, structure or before/after change easier to grasp, not as a quota. Use real file and function names, link boxes to the steps that implement them, and mark parts new, changed, removed or unchanged. Diagrams add to the changes; they never replace them. Every box and arrow can be commented on.
 - End every step with a verdict: `approved`, or `changes` with each requested change listed. The summary states the conclusion and the evidence for it, including what was tested and what the tests do not prove. Each change says how sure you are (a proven bug, a question about intended behaviour, a suggestion), gives evidence, and points at the file and line. Draft a GitHub comment the reviewer can post; never post it yourself.
 
 ## Explain the code
@@ -98,5 +97,5 @@ For every case:
 ## Before handing over
 
 - `tools/assemble.py` passes.
-- Open the reviewbook and check: navigation, the code is readable, files collapse and expand, complete-file views open, comments save on lines and diagram boxes, reviewed marks persist, and the layout works on a phone-width screen.
+- Open the reviewbook and check: navigation, the code is readable, files collapse and expand, complete-file views open, comments save on lines, explanations and verdicts, reviewed marks persist, and the layout works on a phone-width screen.
 - Testing must not change the person's saved comments or post anything to a chat.

@@ -1,6 +1,6 @@
 # PR Reviewbook
 
-Build a reviewbook for a GitHub pull request: an interactive page that explains every change in the order a person can understand it, shows the exact code, and ends each step with a verdict: approved, or the changes requested. Reviewers comment on any code line or diagram box and send their comments back to this bot as one review round.
+Build a reviewbook for a GitHub pull request: an interactive page that explains every change in the order a person can understand it, shows the exact code, and ends each step with a verdict: approved, or the changes requested. Reviewers comment on any code line, explanation or verdict and send their comments back to this bot as one review round.
 
 The same instructions work for any pull request, in any repository the person can read: a two-line fix, a frontend change, a migration, documentation, generated code, or a feature spread across several repositories.
 
@@ -23,7 +23,7 @@ Ask for the pull request link if it is missing. A bot holds one reviewbook. When
 1. Read the complete `README.md`, `BUILD_GUIDE.md` and `CONTENT_FORMAT.md` next to this file. They hold the exact commands, the content format and the review method. Fetch this repository over ordinary HTTPS and record the commit you used.
 2. Fetch the pull request with `tools/fetch_pr.py`. It reads through the person's own GitHub connection, so ask them to connect GitHub if it is not connected.
 3. Understand the change: read the description, the surrounding code and the repository's own agent instructions. Run its tests and any focused checks you need, without changing its code.
-4. Write the review as described in `CONTENT_FORMAT.md`: purpose, groups, steps, which lines each step owns, a summary and points for each file, a note for each function and other named piece of code with its test report, diagrams where they help, a verdict for each step, generated and non-text changes, and the result.
+4. Write the review as described in `CONTENT_FORMAT.md`: purpose, groups, steps, which lines each step owns, a summary and points for each file, a note for each function and other named piece of code with its test report, a verdict for each step, generated and non-text changes, and the result.
 5. Run `tools/assemble.py`. It refuses to finish while any change is missing, any line is assigned twice, any line number or text differs from the real files, or any required explanation is absent. Fix the review and run it again until it passes, then let it store the content.
 6. Build the shipped interface in `app/` unchanged with its run configuration. Do not rewrite it.
 7. Open the result and check it before handing over.

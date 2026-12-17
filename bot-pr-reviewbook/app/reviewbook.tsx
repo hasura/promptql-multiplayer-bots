@@ -93,30 +93,6 @@ interface Verdict {
   summary: string
   changes: Change[]
 }
-interface DNode {
-  id: string
-  label: string
-  detail?: string
-  file?: string
-  step?: string
-  status?: string
-  col: number
-  row: number
-}
-interface DEdge {
-  id: string
-  from: string
-  to: string
-  label?: string
-  status?: string
-}
-interface Diagram {
-  id: string
-  title: string
-  caption?: string
-  nodes: DNode[]
-  edges: DEdge[]
-}
 interface Step {
   id: string
   label: string
@@ -125,7 +101,6 @@ interface Step {
   why: string
   serves: string[]
   verdict: Verdict
-  diagrams: Diagram[]
   blocks: Block[]
 }
 interface Group {
@@ -134,7 +109,6 @@ interface Group {
   title: string
   why: string
   uses: string[]
-  diagrams: Diagram[]
 }
 interface FileItem {
   path: string
@@ -169,8 +143,6 @@ interface Purpose {
   shouldNot: string[]
   quote: string
   answered: { q: string; a: string }[]
-  reviewerNotes: string[]
-  diagrams: Diagram[]
   description: string
 }
 interface Coverage {
@@ -971,192 +943,6 @@ function Diff({ block, startCollapsed = false }: { block: Block; startCollapsed?
     </div>
   )
 }
-const NODE_W = 190,
-  NODE_H = 86,
-  GAP_X = 74,
-  GAP_Y = 46
-function safeId(text: string) {
-  return text.replace(/[^a-zA-Z0-9_-]/g, '_')
-}
-function DiagramView({ dg }: { dg: Diagram }) {
-  const api = useContext(Ctx)
-  const d = useData()
-  const [selected, setSelected] = useState<string | null>(null)
-  const cols = Math.max(1, ...dg.nodes.map(n => n.col + 1)),
-    rowsN = Math.max(1, ...dg.nodes.map(n => n.row + 1))
-  const width = cols * NODE_W + (cols - 1) * GAP_X,
-    height = rowsN * NODE_H + (rowsN - 1) * GAP_Y
-  const pos = (n: DNode) => ({ x: n.col * (NODE_W + GAP_X), y: n.row * (NODE_H + GAP_Y) })
-  const byId = Object.fromEntries(dg.nodes.map(n => [n.id, n]))
-  const prefix = 'dg:' + dg.id + ':'
-  const mid = safeId(dg.id)
-  const count = (a: string) => api.comments.filter(c => c.anchor === a).length
-  function clip(cx: number, cy: number, dx: number, dy: number) {
-    const t = Math.min(
-      dx ? (NODE_W / 2 + 4) / Math.abs(dx) : Infinity,
-      dy ? (NODE_H / 2 + 4) / Math.abs(dy) : Infinity,
-    )
-    return { x: cx + dx * t, y: cy + dy * t }
-  }
-  const edges = dg.edges
-    .filter(e => byId[e.from] && byId[e.to])
-    .map(e => {
-      const a = pos(byId[e.from]),
-        b = pos(byId[e.to])
-      const ax = a.x + NODE_W / 2,
-        ay = a.y + NODE_H / 2,
-        bx = b.x + NODE_W / 2,
-        by = b.y + NODE_H / 2
-      const s = clip(ax, ay, bx - ax, by - ay),
-        t = clip(bx, by, ax - bx, ay - by)
-      return { e, s, t, m: { x: (s.x + t.x) / 2, y: (s.y + t.y) / 2 } }
-    })
-  const sel = selected?.startsWith('node:') ? byId[selected.slice(5)] : null
-  const selEdge = selected?.startsWith('edge:') ? dg.edges.find(e => 'edge:' + e.id === selected) : null
-  const selLabel = sel
-    ? dg.title + ' · box “' + sel.label + '”'
-    : selEdge
-      ? dg.title +
-        ' · arrow ' +
-        (byId[selEdge.from]?.label ?? selEdge.from) +
-        ' → ' +
-        (byId[selEdge.to]?.label ?? selEdge.to)
-      : ''
-  const stepOf = (id?: string) => d.steps.find(s => s.id === id)
-  return (
-    <figure className="diagram" id={'diagram-' + dg.id}>
-      <figcaption className="diagram-head">
-        <div>
-          <span className="kicker">Diagram</span>
-          <h4>{dg.title}</h4>
-          {dg.caption && <p>{dg.caption}</p>}
-        </div>
-        <div className="diagram-legend">
-          {['new', 'changed', 'removed', 'same'].map(s => (
-            <span key={s}>
-              <i className={'legend-swatch st-' + s} />
-              {STATUS_LABEL[s]}
-            </span>
-          ))}
-          <span>Click a box or arrow to comment</span>
-        </div>
-      </figcaption>
-      <div className="diagram-canvas-wrap" tabIndex={0} role="region" aria-label={dg.title}>
-        <div className="diagram-canvas" style={{ width, height }}>
-          <svg width={width} height={height} viewBox={'0 0 ' + width + ' ' + height} aria-hidden="true">
-            <defs>
-              {['new', 'changed', 'removed', 'same'].map(s => (
-                <marker
-                  key={s}
-                  id={mid + '-m-' + s}
-                  className={'marker st-' + s}
-                  viewBox="0 0 10 10"
-                  refX="9"
-                  refY="5"
-                  markerWidth="7"
-                  markerHeight="7"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M0 0 10 5 0 10z" />
-                </marker>
-              ))}
-            </defs>
-            {edges.map(({ e, s, t }) => (
-              <line
-                key={e.id}
-                className={
-                  'd-edge st-' + (e.status ?? 'same') + (selected === 'edge:' + e.id ? ' is-selected' : '')
-                }
-                x1={s.x}
-                y1={s.y}
-                x2={t.x}
-                y2={t.y}
-                markerEnd={'url(#' + mid + '-m-' + (e.status ?? 'same') + ')'}
-              />
-            ))}
-          </svg>
-          {dg.nodes.map(n => {
-            const p = pos(n)
-            const a = prefix + 'node:' + n.id
-            const c = count(a)
-            const st = n.status ?? 'same'
-            return (
-              <button
-                type="button"
-                key={n.id}
-                className={'d-node st-' + st}
-                style={{ left: p.x, top: p.y, width: NODE_W, height: NODE_H }}
-                aria-pressed={selected === 'node:' + n.id}
-                aria-label={STATUS_LABEL[st] + ' box: ' + n.label + (c ? ', ' + c + ' comments' : '')}
-                onClick={() => setSelected(selected === 'node:' + n.id ? null : 'node:' + n.id)}
-              >
-                <span className="d-status">
-                  {STATUS_LABEL[st]}
-                  {n.step && stepOf(n.step) ? ' · ' + stepOf(n.step)?.label : ''}
-                </span>
-                <strong>{n.label}</strong>
-                {n.detail && <span className="d-detail">{n.detail}</span>}
-                {n.file && <code>{n.file}</code>}
-                {c > 0 && (
-                  <span className="d-count">
-                    {c} comment{c === 1 ? '' : 's'}
-                  </span>
-                )}
-              </button>
-            )
-          })}
-          {edges.map(({ e, m }) => {
-            const a = prefix + 'edge:' + e.id
-            const c = count(a)
-            return (
-              <button
-                type="button"
-                key={e.id}
-                className={'d-edge-btn st-' + (e.status ?? 'same')}
-                style={{ left: m.x, top: m.y }}
-                aria-pressed={selected === 'edge:' + e.id}
-                aria-label={
-                  'Arrow from ' +
-                  (byId[e.from]?.label ?? e.from) +
-                  ' to ' +
-                  (byId[e.to]?.label ?? e.to) +
-                  (e.label ? ': ' + e.label : '') +
-                  (c ? ', ' + c + ' comments' : '')
-                }
-                onClick={() => setSelected(selected === 'edge:' + e.id ? null : 'edge:' + e.id)}
-              >
-                {e.label || '·'}
-                {c > 0 ? ' · ' + c : ''}
-              </button>
-            )
-          })}
-        </div>
-      </div>
-      {selected && (sel || selEdge) && (
-        <div className="diagram-thread">
-          <div className="row">
-            <strong>{selLabel}</strong>
-            {sel?.step && stepOf(sel.step) && (
-              <a className="chip" href={'#' + sel.step}>
-                Open {stepOf(sel.step)?.label}
-              </a>
-            )}
-            {sel?.detail && <span className="fine">{sel.detail}</span>}
-            <button className="quiet" onClick={() => setSelected(null)}>
-              Close
-            </button>
-          </div>
-          <Thread
-            key={selected}
-            anchor={prefix + selected}
-            label={selLabel}
-            startOpen={count(prefix + selected) === 0}
-          />
-        </div>
-      )}
-    </figure>
-  )
-}
 function navigateWithinWorkbook(event: MouseEvent<HTMLElement>) {
   const source = event.target instanceof Element ? event.target : null
   const link = source?.closest('a')
@@ -1194,14 +980,7 @@ function navigateWithinWorkbook(event: MouseEvent<HTMLElement>) {
     }),
   )
 }
-function diagramOwners(d: Content) {
-  const m: Record<string, string> = {}
-  for (const dg of d.purpose.diagrams) m[dg.id] = 'scope'
-  for (const g of d.groups) for (const dg of g.diagrams) m[dg.id] = 'group-' + g.id
-  for (const s of d.steps) for (const dg of s.diagrams) m[dg.id] = s.id
-  return m
-}
-function commentOwners(d: Content, owners: Record<string, string>, comment: Comment): string[] {
+function commentOwners(d: Content, comment: Comment): string[] {
   const direct = d.steps.find(s => comment.anchor === s.id || comment.anchor === 'verdict-' + s.id)
   if (direct) return [direct.id]
   if (comment.anchor.startsWith('item-') || comment.anchor.startsWith('file-')) {
@@ -1210,10 +989,6 @@ function commentOwners(d: Content, owners: Record<string, string>, comment: Comm
       s.blocks.some(b => a === 'file-' + b.anchor || a.startsWith('item-' + b.anchor + ':')),
     )
     return owner ? [owner.id] : []
-  }
-  if (comment.anchor.startsWith('dg:')) {
-    const id = comment.anchor.slice(3).replace(/:(node|edge):[^:]*$/, '')
-    return owners[id] ? [owners[id]] : []
   }
   if (
     ['scope', 'ledger', 'review-result', 'verification'].includes(comment.anchor) ||
@@ -1256,12 +1031,11 @@ function ReviewMap({
   const [active, setActive] = useState('scope')
   const open = !collapsed || hovered || focused
   const linksRef = useRef<HTMLDivElement>(null)
-  const owners = useMemo(() => diagramOwners(d), [d])
   const counts = useMemo(() => {
     const result: Record<string, number> = {}
-    for (const c of comments) for (const id of commentOwners(d, owners, c)) result[id] = (result[id] ?? 0) + 1
+    for (const c of comments) for (const id of commentOwners(d, c)) result[id] = (result[id] ?? 0) + 1
     return result
-  }, [comments, d, owners])
+  }, [comments, d])
   const ids = useMemo(
     () => [
       'scope',
@@ -1516,9 +1290,6 @@ function StepView({ s, viewedButton }: { s: Step; viewedButton: (id: string) => 
           )}
         </div>
       )}
-      {s.diagrams.map(dg => (
-        <DiagramView dg={dg} key={dg.id} />
-      ))}
       <div className="step-code">
         {s.blocks.map(b => (
           <Diff block={b} key={b.anchor} startCollapsed={b.support} />
@@ -1715,8 +1486,7 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
               </p>
               {comments.length === 0 ? (
                 <p className="muted">
-                  No comments yet. Hover over a code line and click +, tap + on a touchscreen, or click a
-                  diagram box or arrow.
+                  No comments yet. Hover over a code line and click +, or tap + on a touchscreen.
                 </p>
               ) : (
                 comments.map(x => (
@@ -1779,19 +1549,6 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
                 ))}
               </div>
             )}
-            {p.diagrams.map(dg => (
-              <DiagramView dg={dg} key={dg.id} />
-            ))}
-            {p.reviewerNotes.length > 0 && (
-              <div className="boundary">
-                <b>Points for the reviewer:</b>
-                <ul>
-                  {p.reviewerNotes.map((t, i) => (
-                    <li key={i}>{t}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
             <details className="description">
               <summary>Read the complete PR description · exact original wording</summary>
               <pre>{p.description || 'The PR has no description.'}</pre>
@@ -1814,9 +1571,6 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
                       <p>{g.why}</p>
                     </div>
                   </header>
-                  {g.diagrams.map(dg => (
-                    <DiagramView dg={dg} key={dg.id} />
-                  ))}
                   {d.steps
                     .filter(s => s.group === g.id)
                     .map(s => (

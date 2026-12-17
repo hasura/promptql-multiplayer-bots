@@ -157,8 +157,6 @@ def describe(c, meta):
         lines.append(f"  - On the explanation of a function or object (`{anchor}`)")
     elif anchor.startswith("file-"):
         lines.append(f"  - On the 'What this file does' explanation (`{anchor}`)")
-    elif anchor.startswith("dg:"):
-        lines.append(f"  - On a diagram (`{anchor[3:]}`)")
     if meta.get("head") and c.get("head") and c["head"] != meta["head"]:
         lines.append("  - Written on an earlier version of the PR")
     return lines
