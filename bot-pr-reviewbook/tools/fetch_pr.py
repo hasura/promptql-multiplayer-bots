@@ -2,11 +2,12 @@
 """Fetch everything a reviewbook needs about one pull request.
 
 Usage:
-  python3 tools/fetch_pr.py https://github.com/OWNER/REPO/pull/NUMBER --out snapshot.json
+  python3 tools/fetch_pr.py https://github.com/OWNER/REPO/pull/NUMBER --out snapshot.json [--source PATH ...]
 
 Writes the PR, its complete changed-file list, each file's diff, the full
 original and PR versions of every changed text file, checks, reviews and
-review comments. Requests go through the requesting person's GitHub
+review comments. Each --source PATH also fetches that file at both revisions,
+for test reports that cite a test in a file the PR does not change. Requests go through the requesting person's GitHub
 connection (`__github`) on PromptQL, so private repositories work. Set
 REVIEWBOOK_GITHUB=public to use unauthenticated public GitHub instead.
 
@@ -116,6 +117,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("url")
     parser.add_argument("--out", required=True)
+    parser.add_argument("--source", action="append", default=[], metavar="PATH",
+                        help="also fetch this file at both revisions (repeatable)")
     args = parser.parse_args()
     m = PR_URL.match(args.url.strip())
     if not m:
@@ -156,6 +159,18 @@ def main():
             f["patch_source"] = "computed"
         elif f.get("patch") is None:
             f["patch"] = ""
+    for path in args.source:
+        for ref, store in ((head, head_source), (base, base_source)):
+            if path in store:
+                continue
+            try:
+                text, _ = content_at(repo, path, ref)
+            except SystemExit as exc:
+                if "HTTP 404" not in str(exc):
+                    raise
+                text = None
+            if text is not None:
+                store[path] = text
     checks = {"status": api(f"repos/{repo}/commits/{head}/status"),
               "runs": api(f"repos/{repo}/commits/{head}/check-runs?per_page=100")}
     snapshot = {

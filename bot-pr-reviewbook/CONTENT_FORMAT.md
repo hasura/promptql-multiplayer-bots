@@ -18,9 +18,9 @@ The bot writes one JSON file, `authored.json`. `tools/assemble.py` combines it w
 | `explanations` | yes | What each block of code does, its items, and how each item is tested. |
 | `generated` | no | Generated files and how they were verified. |
 | `nonText` | when needed | Every change without a text diff. |
-| `kinds` | no | Override a file's inferred kind: `{"path": "Code"}`. Kinds are Code, Test, Documentation, Configuration and Lockfile. Tests, documentation, lockfiles and generated files are shown collapsed under their step. |
+| `kinds` | no | Override a file's inferred kind: `{"path": "Code"}`. Kinds are Code, Test, Documentation, Configuration and Lockfile. Test, documentation, lockfile, generated and non-text files start collapsed in their step; the reader opens them with the arrow in the file's title bar. |
 | `result` | yes | The overall review result. |
-| `verification` | no | What was run, and raw output. |
+| `verification` | when results are given | What was run, the revision it ran on, and raw output. Required when any test case reports `pass` or `fail`. |
 
 ## purpose
 
@@ -56,15 +56,29 @@ Labels are A, B, C… in order unless `label` is given. `uses` lists groups this
   "title": "Refuse an attachment over the limit before saving it",
   "why": "Problem first, then what this step changes. Setup steps name the step they serve.",
   "serves": ["other-step-id"],
-  "checked": "What was tested or read.",
-  "result": "What that showed.",
-  "limits": "What this does not prove.",
-  "finding": {"kind": "Suggested improvement · not blocking", "title": "...", "body": "...", "draft": "Suggested GitHub comment", "file": "src/x.py", "line": 9},
+  "verdict": {
+    "status": "changes",
+    "summary": "What the review concluded about this step, in one or two sentences.",
+    "changes": [
+      {"title": "Check the declared size before reading the body", "body": "Why, and what to change.",
+       "draft": "Suggested GitHub comment", "file": "src/upload.py", "line": 9}
+    ]
+  },
   "diagrams": []
 }
 ```
 
-`title`, `why`, `checked`, `result` and `limits` are required. `label` overrides the automatic label. Labels are `A.1`, `A.2`… within a group, or `1`, `2`… without groups. `finding` is optional; `draft`, `file` and `line` within it are optional.
+`title`, `why` and `verdict` are required. `label` overrides the automatic label. Labels are `A.1`, `A.2`… within a group, or `1`, `2`… without groups.
+
+The verdict closes the step:
+
+| Field | Required | Meaning |
+|---|---|---|
+| `status` | yes | `approved` or `changes`. |
+| `summary` | yes | The conclusion and the evidence behind it. |
+| `changes` | for `changes` | The changes requested, in order. At least one when `status` is `changes`; none when it is `approved`. |
+
+Each change has a `title` and `body`, and optionally `draft` (a GitHub comment the reviewer can post), `file`, and `line` (a line number in the PR version of `file`; it needs `file`). The page numbers the changes, links each to its file and shows the draft marked "not posted". The fields `checked`, `result`, `limits` and `finding` are refused.
 
 ## ownership
 
@@ -117,15 +131,15 @@ Item fields:
 
 | Field | Required | Meaning |
 |---|---|---|
-| `start`, `end` | yes | The item's lines: new lines for `new` and `changed`, old lines for `removed`. At least one must be shown in this block. |
+| `start`, `end` | yes | The item's lines: new lines for `new` and `changed`, old lines for `removed`. Both lie within the file, and at least one is shown in this block. |
 | `kind` | yes | `function`, `method`, `component`, `hook`, `class`, `constant`, `variable`, `type`, `test`, `sql`, `graphql`, `setting` or `other`. |
-| `name` | yes | The name as written in the code. |
+| `name` | yes | The name as written in the code. It identifies the item for comments and reviewed marks, so two items in one block cannot share a name and side. |
 | `status` | yes | `new`, `changed` or `removed`. |
 | `text` | yes | What it does. |
 | `before`, `now` | for `changed` | Old and new behaviour. |
-| `oldStart`, `oldEnd` | no | For `changed`: the old lines it replaces. |
+| `oldStart`, `oldEnd` | no | For `changed`: the old lines it replaces. Give both or neither. |
 | `whyRemoved` | for `removed` | Why it goes. |
-| `tests` | no | The test report (below). Omit it for items that are not exercised by tests, such as types and constants. |
+| `tests` | for tested kinds | The test report (below). Required for `function`, `method`, `component`, `hook`, `sql` and `graphql` items: an empty list means the review found no test that exercises the item, and the page says so. Omit it for other kinds, such as types and constants. |
 | `testsHidden` | no | Untouched tests left out because they do not check the changed behaviour. |
 
 Test case fields:
@@ -133,9 +147,9 @@ Test case fields:
 | Field | Required | Meaning |
 |---|---|---|
 | `change` | yes | `new`, `changed`, `removed` or `relevant`. |
-| `test` | yes | The exact title. It must appear in `file`: at the head revision, or at the base for `removed`. |
-| `file` | yes | The test file. For `new`, `changed` and `removed` it must be a file this PR changes. |
-| `line`, `baseLine` | no | Where the test starts at the head and at the base. |
+| `test` | yes | The exact title, as written in the test file. |
+| `file` | yes | The test file, by its path at the head. For `new`, `changed` and `removed` it must be a file this PR changes. A `relevant` test in a file the PR does not change must be fetched with `tools/fetch_pr.py --source PATH`. |
+| `line`, `baseLine` | no | Where the test starts at the head and at the base. The line must hold the title (`oldTitle` for `baseLine`). |
 | `scenario`, `output` | yes | Setup and call; what the test expects. For `removed`, what it used to check. |
 | `before` | for `changed` | `{"scenario": "...", "output": "..."}` before the PR. |
 | `whatChanged` | for `changed` | One sentence. |
@@ -143,6 +157,15 @@ Test case fields:
 | `why` | for `relevant` | Why the untouched test matters to this change. |
 | `direct` | no | `false` when the test reaches the item through another function. |
 | `result` | no | `pass`, `fail` or `null`. Not set for `removed`. |
+
+Each kind of test must match both revisions. A renamed test file is read under its old path at the base.
+
+| `change` | At the head | At the base |
+|---|---|---|
+| `new` | `test` is present | `test` is absent |
+| `changed` | `test` is present | `oldTitle` (or `test`) is present |
+| `removed` | `test` is absent | `test` is present |
+| `relevant` | `test` is present | `test` is present |
 
 Every block needs a summary except generated files, which show their verification instead. Every removed line in code, test and configuration files, other than blank lines, comments, imports and closing brackets, must fall inside a `removed` item or a `changed` item's `oldStart`–`oldEnd`. The fields `explanation` and `notes` are refused; use `summary`, `points` and `items`.
 
@@ -199,18 +222,23 @@ Allowed on `purpose`, groups and steps. Boxes sit on a grid; arrows join boxes.
   "limits": "What the review did not prove."
 },
 "verification": {
-  "summary": ["Commands, environment and revision tested."],
+  "revision": "full or abbreviated (7+ characters) commit the tests ran on",
+  "summary": ["Commands and environment."],
   "logs": [{"title": "pytest · 12 passed", "text": "raw output"}]
 }
 ```
+
+When any test case reports `pass` or `fail`, `verification.logs` must hold at least one log with text, and `verification.revision` must be the PR's head. If the tests ran on another commit, rerun them at the head or set the results to `null`.
 
 ## Artifacts on the bot
 
 | Artifact | Written by | Holds |
 |---|---|---|
 | `reviewbook_content` | `tools/assemble.py --upload` | Everything the page shows |
-| `reviewbook_state` | `app/reviewbook_actions.py` | Theme and reviewed marks, with the revision they were marked on. Keys are a step id, `scope`, `file:<block>` or `item:<block>:<index>` |
+| `reviewbook_state` | `app/reviewbook_actions.py` | Theme and reviewed marks, with the revision they were marked on. Keys are a step id, `scope`, `file:<block>` for a file explanation, `item:<block>:<item>` for an item note, or `done:<block>` for a whole file marked reviewed |
 | `reviewbook_comments` | `app/reviewbook_actions.py` | Comments: anchor, text, status, and for code lines the file, side, line numbers, exact code and revision |
 | `reviewbook` | `app/reviewbook.run.json` | The interface |
 
-Comment anchors: a step id, `finding-<step>`, `scope`, `ledger`, `review-result`, `verification`, `code-<file>-R<new line>` or `-L<old line>`, `file-<block>` for a file's explanation, `item-<block>-<index>` for an item, and `dg:<diagram>:node:<id>` or `dg:<diagram>:edge:<id>`. Block ids are `block-1`, `block-2`… in page order; an item's index is its position in the block's `items`.
+Comment anchors: a step id, `verdict-<step>`, `scope`, `ledger`, `review-result`, `verification`, `code-<file>-R<new line>` or `-L<old line>`, `file-<block>` for a file's explanation, `item-<block>:<item>` for an item, and `dg:<diagram>:node:<id>` or `dg:<diagram>:edge:<id>`.
+
+`<block>` is `<step id>:<path>` with the path percent-encoded, and `<item>` is the item's percent-encoded name, prefixed `old-` for a `removed` item. Both depend only on what the step, file and item are, so comments and reviewed marks stay attached when blocks are added, removed or reordered.

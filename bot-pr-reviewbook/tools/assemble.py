@@ -14,7 +14,10 @@ every changed file is accounted for; every added and removed line belongs to
 exactly one step; displayed line numbers and text match the real base and head
 files; every block has a summary; items name real, displayed lines and carry
 the text their status needs; removed executable lines are explained by a
-removed or changed item; test cases are complete and point at real tests;
+removed or changed item; test cases are complete, name tests found at the
+revisions their change implies, and report results only from a run recorded at
+the head;
+each step has a verdict;
 generated and non-text changes are labelled; diagrams reference real steps. With --upload, the content is stored as the `reviewbook_content`
 artifact and empty reviewer-state/comment artifacts are created if missing.
 
@@ -28,6 +31,7 @@ import os
 import re
 import string
 import sys
+from urllib.parse import quote
 import urllib.error
 import urllib.request
 
@@ -42,6 +46,9 @@ ITEM_KINDS = {"function", "method", "component", "hook", "class", "constant", "v
               "test", "sql", "graphql", "setting", "other"}
 TEST_CHANGES = {"new", "changed", "removed", "relevant"}
 TEST_RESULTS = {"pass", "fail"}
+VERDICTS = {"approved", "changes"}
+# Items of these kinds must carry a test report, even an empty one.
+TESTED_KINDS = {"function", "method", "component", "hook", "sql", "graphql"}
 TRIVIAL_REMOVAL = re.compile(
     r"^\s*($|//|#|/\*|\*|--|<!--|[}\])]+[;,]?\s*$|import\s|from\s+\S+\s+import\s|export\s+\{)"
 )
@@ -130,118 +137,250 @@ def text(value):
     return str(value or "").strip()
 
 
+def as_text(value):
+    """The stripped value of a string; an empty string for anything else."""
+    return value.strip() if isinstance(value, str) else ""
+
+
+def is_line(n):
+    return isinstance(n, int) and not isinstance(n, bool) and n > 0
+
+
+def one_of(value, allowed):
+    return isinstance(value, str) and value in allowed
+
+
+def title_pattern(title):
+    """A test title as a whole word when it is an identifier, or as a literal phrase otherwise."""
+    if re.fullmatch(r"\w+", title):
+        return re.compile(r"(?<!\w)" + re.escape(title) + r"(?!\w)")
+    return re.compile(re.escape(title))
+
+
+# Where each kind of test case must and must not appear: (revision, which title, must be there).
+TEST_PRESENCE = {
+    "new": (("head", "title", True), ("base", "title", False)),
+    "changed": (("head", "title", True), ("base", "oldTitle", True)),
+    "removed": (("base", "title", True), ("head", "title", False)),
+    "relevant": (("head", "title", True), ("base", "title", True)),
+}
+
+
 def check_test(t, label, ctx):
-    """Problems with one test case in an item's test report."""
-    bad = []
+    """Problems with one test case in an item's test report, and the case as the page shows it."""
     if not isinstance(t, dict):
-        return [f"{label}: each test case must be an object"]
+        return [f"{label}: each test case must be an object"], None
+    bad = []
     change = t.get("change")
-    if change not in TEST_CHANGES:
+    if not one_of(change, TEST_CHANGES):
         bad.append(f"change must be one of {sorted(TEST_CHANGES)}")
     for key in ("test", "file", "scenario", "output"):
-        if not text(t.get(key)):
-            bad.append(f"needs {key}")
+        if not as_text(t.get(key)):
+            bad.append(f"needs {key} as text")
+    before = t.get("before")
     if change == "changed":
-        before = t.get("before") if isinstance(t.get("before"), dict) else {}
-        if not (text(before.get("scenario")) and text(before.get("output"))):
+        if not (isinstance(before, dict) and as_text(before.get("scenario")) and as_text(before.get("output"))):
             bad.append("a changed test needs before.scenario and before.output")
-        if not text(t.get("whatChanged")):
+        if not as_text(t.get("whatChanged")):
             bad.append("a changed test needs whatChanged")
-    if change == "relevant" and not text(t.get("why")):
+    if change == "relevant" and not as_text(t.get("why")):
         bad.append("a relevant existing test needs why")
-    if change == "removed":
-        if t.get("result") is not None:
-            bad.append("a removed test has no result")
-    elif t.get("result") is not None and t.get("result") not in TEST_RESULTS:
+    if t.get("oldTitle") is not None and (change != "changed" or not as_text(t["oldTitle"])):
+        bad.append("oldTitle is text, and only a changed test has it")
+    result = t.get("result")
+    if change == "removed" and result is not None:
+        bad.append("a removed test has no result")
+    elif result is not None and not one_of(result, TEST_RESULTS):
         bad.append("result must be pass, fail or null")
     if "direct" in t and not isinstance(t["direct"], bool):
         bad.append("direct must be true or false")
-    path = text(t.get("file"))
-    if path and change in ("new", "changed", "removed") and path not in ctx["changed"]:
+    for key in ("line", "baseLine"):
+        if t.get(key) is not None and not is_line(t[key]):
+            bad.append(f"{key} must be a line number")
+    if bad:
+        return [f"{label}: {b}" for b in bad], None
+
+    path, title = as_text(t["file"]), as_text(t["test"])
+    titles = {"title": title, "oldTitle": as_text(t.get("oldTitle")) or title}
+    status = ctx["status"].get(path)
+    base_path = ctx["prev"].get(path, path)
+    files = {
+        "head": (path, status != "removed", ctx["head"].get(path)),
+        "base": (base_path, status != "added", ctx["base"].get(base_path)),
+    }
+    if change != "relevant" and status is None:
         bad.append(f"a {change} test must be in a file this PR changes, and {path} is not")
-    head = split_lines(ctx["head"].get(path)) if path else None
-    base = split_lines(ctx["base"].get(ctx["prev"].get(path, path))) if path else None
-    title = text(t.get("test"))
-    where = base if change == "removed" else head
-    if title and where is not None and not any(title in line for line in where):
-        bad.append(f"test {title!r} is not in {path} at {'the base' if change == 'removed' else 'the head'}")
-    old_title = text(t.get("oldTitle")) if change == "changed" else ""
-    if old_title and base is not None and not any(old_title in line for line in base):
-        bad.append(f"old title {old_title!r} is not in {path} at the base")
-    for key, lines in (("line", head), ("baseLine", base)):
-        n = t.get(key)
-        if n is None:
+    else:
+        for side, which, wanted in TEST_PRESENCE[change]:
+            name = titles[which]
+            where, exists, source = files[side]
+            rev = "the head" if side == "head" else "the base"
+            if not exists:
+                if wanted:
+                    bad.append(f"a {change} test must be in {where} at {rev}, and this PR "
+                               f"{'adds' if side == 'base' else 'deletes'} that file")
+                continue
+            if source is None:
+                bad.append(f"{where} at {rev} is not in the snapshot; fetch it with tools/fetch_pr.py --source {where}")
+                continue
+            found = any(title_pattern(name).search(line) for line in split_lines(source))
+            if wanted and not found:
+                bad.append(f"test {name!r} is not in {where} at {rev}")
+            elif found and not wanted:
+                bad.append(f"test {name!r} is {'already' if side == 'base' else 'still'} in {where} at {rev}, "
+                           f"so it is not {change}")
+    for key, side, which in (("line", "head", "title"), ("baseLine", "base", "oldTitle")):
+        n, (where, _, source) = t.get(key), files[side]
+        if n is None or source is None:
             continue
-        if not isinstance(n, int) or n < 1 or (lines is not None and n > len(lines)):
-            bad.append(f"{key} {n!r} is not a line in {path}")
-    return [f"{label}: {b}" for b in bad]
+        lines = split_lines(source)
+        if n > len(lines) or not title_pattern(titles[which]).search(lines[n - 1]):
+            bad.append(f"{key} {n} of {where} does not hold the title {titles[which]!r}")
+    if bad:
+        return [f"{label}: {b}" for b in bad], None
+
+    case = {"change": change, "test": title, "file": path, "scenario": as_text(t["scenario"]),
+            "output": as_text(t["output"]), "result": result}
+    if base_path != path:
+        case["baseFile"] = base_path
+    for key in ("line", "baseLine", "direct"):
+        if t.get(key) is not None:
+            case[key] = t[key]
+    if change == "changed":
+        case.update(before={"scenario": as_text(before["scenario"]), "output": as_text(before["output"])},
+                    whatChanged=as_text(t["whatChanged"]))
+        if as_text(t.get("oldTitle")):
+            case["oldTitle"] = as_text(t["oldTitle"])
+    if change == "relevant":
+        case["why"] = as_text(t["why"])
+    return [], case
 
 
-def build_items(raw_items, display, base_lines, where, ctx, problems):
+def build_items(raw_items, display, base_lines, head_lines, anchor, where, ctx, problems):
     """Validate the items of one block and anchor each under its last displayed line."""
-    out = []
-    for i, it in enumerate(raw_items or []):
+    if raw_items is None:
+        return []
+    if not isinstance(raw_items, list):
+        problems.append(f"{where}: items must be a list")
+        return []
+    out, keys = [], set()
+    for i, it in enumerate(raw_items):
         if not isinstance(it, dict):
             problems.append(f"{where}: item {i + 1} must be an object")
             continue
-        label = f"{where}: item {i + 1} ({text(it.get('name')) or 'unnamed'})"
+        name = as_text(it.get("name"))
+        label = f"{where}: item {i + 1} ({name or 'unnamed'})"
         bad = []
-        status = it.get("status")
-        if status not in ITEM_STATUSES:
+        status, kind = it.get("status"), it.get("kind")
+        if not one_of(status, ITEM_STATUSES):
             bad.append(f"status must be one of {sorted(ITEM_STATUSES)}")
         side = "old" if status == "removed" else "new"
         if it.get("side", side) != side:
             bad.append("a removed item points at old lines; a new or changed item points at new lines")
-        if it.get("kind") not in ITEM_KINDS:
+        if not one_of(kind, ITEM_KINDS):
             bad.append(f"kind must be one of {sorted(ITEM_KINDS)}")
         for key in ("name", "text"):
-            if not text(it.get(key)):
-                bad.append(f"needs {key}")
+            if not as_text(it.get(key)):
+                bad.append(f"needs {key} as text")
         start, end = it.get("start"), it.get("end", it.get("start"))
+        lines = base_lines if side == "old" else head_lines
         hit = []
-        if not (isinstance(start, int) and isinstance(end, int) and 0 < start <= end):
+        if not (is_line(start) and is_line(end) and start <= end):
             bad.append("start and end must be line numbers with start <= end")
+        elif lines is not None and end > len(lines):
+            bad.append(f"{side} line {end} is past the end of the {'base' if side == 'old' else 'head'} file")
         else:
             hit = [r for r in display if r.get(side) is not None and start <= r[side] <= end]
             if not hit:
                 bad.append(f"{side} lines {start}-{end} are not shown in this block")
-        if status == "changed" and not (text(it.get("before")) and text(it.get("now"))):
+        if status == "changed" and not (as_text(it.get("before")) and as_text(it.get("now"))):
             bad.append("a changed item needs before and now")
-        if status == "removed" and not text(it.get("whyRemoved")):
+        if status == "removed" and not as_text(it.get("whyRemoved")):
             bad.append("a removed item needs whyRemoved")
-        old_start, old_end = it.get("oldStart"), it.get("oldEnd", it.get("oldStart"))
-        if old_start is not None:
+        old_start, old_end = it.get("oldStart"), it.get("oldEnd")
+        if old_start is not None or old_end is not None:
             if status != "changed":
                 bad.append("only a changed item has oldStart and oldEnd")
-            elif not (isinstance(old_start, int) and isinstance(old_end, int) and 0 < old_start <= old_end):
-                bad.append("oldStart and oldEnd must be line numbers with oldStart <= oldEnd")
+            elif not (is_line(old_start) and is_line(old_end) and old_start <= old_end):
+                bad.append("oldStart and oldEnd must both be line numbers with oldStart <= oldEnd")
             elif base_lines is not None and old_end > len(base_lines):
                 bad.append(f"oldEnd {old_end} is past the end of the base file")
         tests = it.get("tests")
         if tests is not None and not isinstance(tests, list):
             bad.append("tests must be a list")
             tests = None
+        elif tests is None and one_of(kind, TESTED_KINDS):
+            bad.append(f"a {kind} item needs a tests list; an empty list means no test exercises it")
         hidden = it.get("testsHidden", 0)
-        if not isinstance(hidden, int) or hidden < 0:
+        if not (isinstance(hidden, int) and not isinstance(hidden, bool) and hidden >= 0):
             bad.append("testsHidden must be a whole number")
+        key = ("old-" if status == "removed" else "") + quote(name, safe="")
+        if name and key in keys:
+            bad.append("another item in this block has the same name and side")
+        keys.add(key)
         if bad:
             problems.extend(f"{label}: {b}" for b in bad)
             continue
+        cases = []
         for j, t in enumerate(tests or []):
-            problems.extend(check_test(t, f"{label} test {j + 1}", ctx))
-        item = {"side": side, "start": start, "end": end, "after": max(r[side] for r in hit),
-                "kind": it["kind"], "name": it["name"], "status": status, "text": it["text"]}
+            errors, case = check_test(t, f"{label} test {j + 1}", ctx)
+            problems.extend(errors)
+            if case:
+                cases.append(case)
+                if case["result"] is not None:
+                    ctx["results"].append(f"{label}: {case['test']}")
+        item = {"key": key, "side": side, "start": start, "end": end, "after": max(r[side] for r in hit),
+                "kind": kind, "name": name, "status": status, "text": as_text(it["text"])}
         if status == "changed":
-            item.update(before=it["before"], now=it["now"])
+            item.update(before=as_text(it["before"]), now=as_text(it["now"]))
             if old_start is not None:
                 item.update(oldStart=old_start, oldEnd=old_end)
         if status == "removed":
-            item["whyRemoved"] = it["whyRemoved"]
+            item["whyRemoved"] = as_text(it["whyRemoved"])
         if tests is not None:
-            item["tests"] = tests
+            item["tests"] = cases
             item["testsHidden"] = hidden
         out.append(item)
     return out
+
+
+def check_verdict(v, where, problems):
+    """Validate a step's verdict: approved, or changes requested with each change listed."""
+    if not isinstance(v, dict):
+        problems.append(f"{where} needs a verdict: {{\"status\": \"approved\" or \"changes\", \"summary\": ...}}")
+        return None
+    bad = []
+    status, changes = v.get("status"), v.get("changes", [])
+    if not one_of(status, VERDICTS):
+        bad.append(f"status must be one of {sorted(VERDICTS)}")
+    if not as_text(v.get("summary")):
+        bad.append("needs summary as text")
+    if not isinstance(changes, list):
+        bad.append("changes must be a list")
+        changes = []
+    if status == "changes" and not changes:
+        bad.append("changes requested needs at least one change")
+    if status == "approved" and changes:
+        bad.append("an approved step lists no changes")
+    out = []
+    for i, c in enumerate(changes):
+        if not isinstance(c, dict) or not (as_text(c.get("title")) and as_text(c.get("body"))):
+            bad.append(f"change {i + 1} needs title and body as text")
+            continue
+        if c.get("line") is not None and not (is_line(c["line"]) and as_text(c.get("file"))):
+            bad.append(f"change {i + 1}: line needs a file and must be a line number")
+            continue
+        item = {"title": as_text(c["title"]), "body": as_text(c["body"])}
+        for key in ("draft", "file"):
+            if as_text(c.get(key)):
+                item[key] = as_text(c[key])
+        if c.get("line") is not None:
+            item["line"] = c["line"]
+        out.append(item)
+    if bad:
+        problems.extend(f"{where} verdict: {b}" for b in bad)
+        return None
+    return {"status": status, "summary": as_text(v["summary"]), "changes": out}
 
 
 def explains(items, n):
@@ -304,23 +443,21 @@ def assemble(snapshot, authored, thread_id=None):
         else:
             loose += 1
             label = str(loose)
-        for key in ("title", "why", "checked", "result", "limits"):
+        for key in ("title", "why"):
             if not str(s.get(key, "")).strip():
                 problems.append(f"step {s.get('id')!r} needs a non-empty {key}")
+        for key in ("checked", "result", "limits", "finding"):
+            if key in s:
+                problems.append(f"step {s.get('id')!r}: {key} is not read; give the step a verdict instead")
+        verdict = check_verdict(s.get("verdict"), f"step {s.get('id')!r}", problems)
         for target in s.get("serves", []):
             if target not in step_ids:
                 problems.append(f"step {s.get('id')!r} serves unknown step {target!r}")
-        finding = s.get("finding")
-        if finding is not None:
-            for key in ("kind", "title", "body"):
-                if not str(finding.get(key, "")).strip():
-                    problems.append(f"finding on step {s.get('id')!r} needs {key}")
         item = {
             "id": s.get("id"), "label": label, "group": gid,
             "title": s.get("title", ""), "why": s.get("why", ""),
-            "checked": s.get("checked", ""), "result": s.get("result", ""),
-            "limits": s.get("limits", ""), "serves": s.get("serves", []),
-            "finding": finding, "diagrams": s.get("diagrams", []), "blocks": [],
+            "serves": s.get("serves", []), "verdict": verdict,
+            "diagrams": s.get("diagrams", []), "blocks": [],
         }
         out_steps.append(item)
         by_id[item["id"]] = item
@@ -346,10 +483,12 @@ def assemble(snapshot, authored, thread_id=None):
         if "explanation" in x or "notes" in x:
             problems.append(f"explanation for {path} in step {step_id}: use summary, points and items; "
                             "explanation and notes are not read")
-        if not isinstance(x.get("points", []), list) or not all(text(p) for p in x.get("points", [])):
+        if x.get("summary") is not None and not isinstance(x["summary"], str):
+            problems.append(f"explanation for {path} in step {step_id}: summary must be text")
+        if not isinstance(x.get("points", []), list) or not all(as_text(p) for p in x.get("points", [])):
             problems.append(f"explanation for {path} in step {step_id}: points must be a list of non-empty strings")
     test_ctx = {"head": head_src, "base": base_src,
-                "changed": {f["filename"] for f in snapshot.get("files") or []},
+                "status": {f["filename"]: f.get("status") for f in snapshot.get("files") or []}, "results": [],
                 "prev": {f["filename"]: f["previous_filename"] for f in snapshot.get("files") or [] if f.get("previous_filename")}}
 
     ledger, coverage, serial = [], [], 0
@@ -393,8 +532,8 @@ def assemble(snapshot, authored, thread_id=None):
             info = {k: nt.get(k) for k in ("kind", "summary", "reviewed", "evidence")}
             info["base"] = (snapshot.get("binary") or {}).get(path, {}).get("base")
             info["head"] = (snapshot.get("binary") or {}).get(path, {}).get("head")
-            block = {"id": f"block-{serial}", "file": path, "previous": f.get("previous_filename"), "status": status,
-                     "add": f.get("additions", 0), "del": f.get("deletions", 0), "support": True, "kind": "Non-text",
+            block = {"id": f"block-{serial}", "anchor": f"{nt['step']}:{quote(path, safe='')}", "file": path,
+                     "previous": f.get("previous_filename"), "status": status, "add": f.get("additions", 0), "del": f.get("deletions", 0), "support": True, "kind": "Non-text",
                      "rows": [], "url": file_url, "contextStart": 0, "contextEnd": 0,
                      "summary": nt.get("summary", ""), "points": [], "items": [], "nonText": info, "generated": gen_out}
             by_id[nt["step"]]["blocks"].append(block)
@@ -509,11 +648,12 @@ def assemble(snapshot, authored, thread_id=None):
                 used_explanations.add((own, path))
             where = f"{path} in step {own}"
             exp = exp or {}
-            items = build_items(exp.get("items"), display, before, where, test_ctx, problems)
-            points = [p for p in exp.get("points", []) if isinstance(p, str)] if isinstance(exp.get("points", []), list) else []
-            block = {"id": f"block-{serial}", "file": path, "previous": f.get("previous_filename"), "status": status,
+            anchor = f"{own}:{quote(path, safe='')}"
+            items = build_items(exp.get("items"), display, before, final, anchor, where, test_ctx, problems)
+            points = [as_text(p) for p in exp.get("points", []) if as_text(p)] if isinstance(exp.get("points", []), list) else []
+            block = {"id": f"block-{serial}", "anchor": anchor, "file": path, "previous": f.get("previous_filename"), "status": status,
                      "add": add, "del": delete, "support": support, "kind": block_kind, "rows": display, "url": file_url,
-                     "contextStart": start, "contextEnd": end, "summary": text(exp.get("summary")),
+                     "contextStart": start, "contextEnd": end, "summary": as_text(exp.get("summary")),
                      "points": points, "items": items, "generated": gen_out, "nonText": None}
             if not block["summary"] and not gen and hunks:
                 problems.append(f"{where}: needs a summary of what this file does")
@@ -593,6 +733,19 @@ def assemble(snapshot, authored, thread_id=None):
     for s in out_steps:
         check_diagrams("step " + str(s["id"]), s["diagrams"])
 
+    verification = authored.get("verification") or {"summary": [], "logs": []}
+    if test_ctx["results"]:
+        logs = verification.get("logs") if isinstance(verification, dict) else None
+        ran = as_text(verification.get("revision")) if isinstance(verification, dict) else ""
+        count = len(test_ctx["results"])
+        if not (isinstance(logs, list) and any(isinstance(l, dict) and as_text(l.get("text")) for l in logs)):
+            problems.append(f"{count} test case(s) report pass or fail, but verification.logs records no test run")
+        if not ran:
+            problems.append("test results need verification.revision: the commit the recorded tests ran on")
+        elif not (len(ran) >= 7 and head.startswith(ran)):
+            problems.append(f"verification.revision {ran} is not this PR's head {head}; "
+                            "rerun the tests at the head or set the results to null")
+
     result = authored.get("result") or {}
     if not str(result.get("headline", "")).strip():
         problems.append("result.headline is required")
@@ -633,7 +786,7 @@ def assemble(snapshot, authored, thread_id=None):
         "coverage": summary,
         "result": {"headline": result.get("headline", ""), "body": result.get("body", []),
                    "evidence": result.get("evidence", []), "limits": result.get("limits", "")},
-        "verification": authored.get("verification") or {"summary": [], "logs": []},
+        "verification": verification,
         "checks": snapshot.get("checks"),
     }
     report = {"head": head, "base": base, "summary": summary, "files": ledger, "ownership": coverage, "problems": problems}

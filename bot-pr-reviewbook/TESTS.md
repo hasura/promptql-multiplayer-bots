@@ -28,6 +28,12 @@ python3 tools/assemble.py --snapshot sample/snapshot.json --authored sample/auth
 14. Checks items: known kind and status, lines shown in the block, `before` and `now` for changed items, `whyRemoved` for removed ones; refuses `explanation` and `notes`.
 15. Checks test cases: scenario and output present, the title found in the file at the right revision, new, changed and removed tests in changed files, `before` and `whatChanged` for changed tests, `why` for relevant ones, and results limited to pass, fail or null.
 16. Passes summaries, points, items and test reports through to the page in content format 2.
+17. Checks types: text fields must be text, line numbers must be whole numbers, and lists must be lists.
+18. Checks each test against both revisions: a new test is absent at the base, a removed test is absent at the head, a renamed test file is read under its old path, `line` and `baseLine` hold the title, and a cited file missing from the snapshot is reported with the `--source` fix.
+19. Requires a `tests` list for tested kinds, ranges inside the file, and paired `oldStart` and `oldEnd`.
+20. Accepts results only with a recorded log and `verification.revision` matching the head.
+21. Requires each step's verdict: `changes` lists at least one change, `approved` lists none, and `checked`, `result`, `limits` and `finding` are refused.
+22. Gives blocks and items anchors built from step, path and name, so they do not move when blocks are reordered, and refuses two items with the same name and side in one block.
 
 ## Manual
 
@@ -35,17 +41,19 @@ Build the interface with the sample content and check, at desktop and phone widt
 
 1. Purpose, groups, steps and the file ledger render; every changed line appears once.
 2. Step text opens with the problem; Needed by and Builds on links work.
-3. Each file shows its bold summary and numbered points. Item notes appear under their code; changed items show Before this PR, then Now; removed items show why. The test report opens and closes and shows its groups and results.
+3. Each file shows its bold summary and numbered points. Item notes appear under their code; changed items show Before this PR, then Now; removed items show why. The test report opens and closes and shows its groups and results; an empty report says no test exercises the item.
 4. Mark reviewed and + Comment work on file explanations and item notes, and the file title bar stays at the top while its code scrolls.
-5. The generated file shows its verification and its lines; the binary change is flagged not reviewed.
-6. A renamed file's complete-file view switches between the PR and original versions.
-7. The + on a code line opens a comment box under that line; diagram boxes and arrows open comment boxes.
-8. Navigation highlights the current step and shows reviewed and comment counts.
-9. Mark reviewed, theme, resolve, reopen and delete work and persist.
-10. Send posts one message to the bot listing each comment with its code and revision.
-11. Reviewed marks from an earlier revision show a warning.
+5. Each step ends with its verdict: Approved, or Changes requested with numbered changes, file links and a suggested GitHub comment marked not posted. + Comment works on the verdict.
+6. The arrow in a file's title bar collapses and expands it. Test, generated and documentation files start collapsed. Mark file reviewed at a file's end collapses it and shows Reviewed in its title bar; jumping to a line in a collapsed file opens it.
+7. The generated file shows its verification and its lines; the binary change is flagged not reviewed.
+8. A renamed file's complete-file view switches between the PR and original versions.
+9. The + on a code line opens a comment box under that line; diagram boxes and arrows open comment boxes.
+10. Navigation highlights the current step and shows reviewed and comment counts.
+11. Mark reviewed, theme, resolve, reopen and delete work and persist.
+12. Send posts one message to the bot listing each comment with its code and revision.
+13. Reviewed marks from an earlier revision show a warning.
 
-Use a test bot for step 10 so a real review is not disturbed.
+Use a test bot for step 12 so a real review is not disturbed.
 
 ## Not claimed
 

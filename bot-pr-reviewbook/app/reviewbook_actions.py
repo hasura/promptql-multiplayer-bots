@@ -67,7 +67,7 @@ def clean_state(state):
         raise RuntimeError("--state must be a JSON object")
     theme = state.get("theme") if state.get("theme") in ("light", "dark") else "light"
     viewed = state.get("viewed") if isinstance(state.get("viewed"), dict) else {}
-    out = {"theme": theme, "viewed": {str(k)[:120]: True for k, v in viewed.items() if v}}
+    out = {"theme": theme, "viewed": {str(k)[:500]: True for k, v in viewed.items() if v}}
     if isinstance(state.get("head"), str):
         out["head"] = state["head"][:64]
     return out
@@ -97,7 +97,7 @@ async def comment(args):
             executor.print("Comment already saved")
             return
         item = {
-            "id": c["id"][:80], "anchor": c["anchor"][:300], "label": c["label"][:300],
+            "id": c["id"][:80], "anchor": c["anchor"][:500], "label": c["label"][:300],
             "text": c["text"].strip()[:MAX_TEXT], "ts": datetime.now(timezone.utc).isoformat(),
             "resolved": False, "sent": False,
         }

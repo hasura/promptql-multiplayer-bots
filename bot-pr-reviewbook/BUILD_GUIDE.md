@@ -6,7 +6,7 @@ How to write a reviewbook for any pull request. `CONTENT_FORMAT.md` defines the 
 
 - Review committed changes only. Do not describe local, planned or unpushed work as part of the PR. Record the head and base revisions. Check the head again before handing over; if it moved, refresh the affected steps and evidence instead of mixing revisions.
 - Read the description, the code around each change, and the repository's own agent instructions (`CLAUDE.md`, `AGENTS.md` and similar). Check the stated purpose against the implementation. Do not invent a motivation the evidence does not support; if the reason is unclear, say so and ask.
-- Keep distinct pull requests distinct, even when they implement one feature across several repositories. Each keeps its repository, number, revisions, purpose, coverage, checks, findings and link. Build one reviewbook per pull request, each in its own bot, and link them through `related`.
+- Keep distinct pull requests distinct, even when they implement one feature across several repositories. Each keeps its repository, number, revisions, purpose, coverage, checks, verdicts and link. Build one reviewbook per pull request, each in its own bot, and link them through `related`.
 
 ## Explain the why before the how
 
@@ -30,10 +30,10 @@ For a feature, describe the capability being enabled; do not invent a previous b
 
 - The purpose section comes first: what the PR should do, what it should not do, questions the description already answers, and points the reviewer should decide.
 - Order changes the way a person understands them, not in file order. A small fix may be one step with no groups. Use groups only when they help. There is no fixed number of steps.
-- Each step: the problem-first explanation; the implementation changes; what was tested or inspected; the result and its limits; any finding; supporting test and documentation changes.
+- Each step: the problem-first explanation; its files, with supporting test, documentation and generated files in the same step; and a verdict that closes it.
 - Explain every block of code, including test and configuration blocks, as described in Explain the code below.
 - Use diagrams wherever they make a flow, structure or before/after change easier to grasp, not as a quota. Use real file and function names, link boxes to the steps that implement them, and mark parts new, changed, removed or unchanged. Diagrams add to the changes; they never replace them. Every box and arrow can be commented on.
-- A finding says how sure you are (a proven bug, a question about intended behaviour, a suggestion) and gives evidence. Draft a GitHub comment the reviewer can post; never post it yourself.
+- End every step with a verdict: `approved`, or `changes` with each requested change listed. The summary states the conclusion and the evidence for it, including what was tested and what the tests do not prove. Each change says how sure you are (a proven bug, a question about intended behaviour, a suggestion), gives evidence, and points at the file and line. Draft a GitHub comment the reviewer can post; never post it yourself.
 
 ## Explain the code
 
@@ -58,19 +58,19 @@ An item is a note about one named piece of code, shown under its last line. Writ
 
 ### How this is tested
 
-Function, method, component, hook, query and GraphQL items get a `tests` list, even an empty one. The page shows it as a collapsed report grouped by `change`:
+Function, method, component, hook, query and GraphQL items get a `tests` list. An empty list says the review found no test that exercises the item, so give one only after looking. The page shows the list as a collapsed report grouped by `change`:
 
 - `new`: tests this PR adds that exercise the item.
 - `changed`: tests this PR edits. Give `before` (the old scenario and output), the current scenario and output, and `whatChanged`: one sentence on what the edit checks now and why the PR needed it. If the test was renamed, give `oldTitle`.
 - `removed`: tests this PR deletes. Say what they checked, and give the base line in `baseLine`.
-- `relevant`: tests this PR does not touch that still exercise the item's changed behaviour. Give `why`. Be strict: include a test only if it calls the item, directly or through one caller, and checks behaviour the PR changes. List nothing just because it is in the same file. Count the untouched tests you left out in `testsHidden`.
+- `relevant`: tests this PR does not touch that still exercise the item's changed behaviour. Give `why`. When the test file is not part of the PR, fetch it with `tools/fetch_pr.py --source PATH` so the title can be checked. Be strict: include a test only if it calls the item, directly or through one caller, and checks behaviour the PR changes. List nothing just because it is in the same file. Count the untouched tests you left out in `testsHidden`.
 
 For every case:
 
 - `scenario`: the setup and the call, with the real values. Example: "The limit is set to 4 bytes and `upload()` is called with 5 bytes."
 - `output`: what the test expects the code to do or return, with the real values. Example: "`upload()` raises `TooLarge`; nothing is saved."
 - `direct`: `false` when the test reaches the item through another function.
-- `result`: `pass` or `fail` from the test run you recorded under `verification` at the head revision; `null` if that run did not include the test. Never guess a result.
+- `result`: `pass` or `fail` from the test run you recorded under `verification`, with `verification.revision` set to the head; `null` if that run did not include the test. Never guess a result.
 - `test` is the test's exact title as it appears in the file, and `line` is the line where it starts.
 
 ## Account for every change
@@ -93,10 +93,10 @@ For every case:
 - Review every change for correctness and interactions, not only what the tests cover. Look at callers, failure paths, security and privacy.
 - Distinguish tests you ran, code you read, CI results and what the author reports. Record commands, revisions and raw output. A mocked test is not end-to-end proof.
 - Report the pull request's checks and existing reviews as fetched: which checks ran and their results, or that none exist. A pending status with no checks does not mean anything is running. Read existing review comments, say which ones the reviewbook addresses, and do not repeat a point an earlier reviewer already raised without crediting it.
-- State what remains unproved in each step's `limits` and in the overall result.
+- State what remains unproved in each step's verdict and in the overall result.
 
 ## Before handing over
 
 - `tools/assemble.py` passes.
-- Open the reviewbook and check: navigation, the code is readable, complete-file views open, comments save on lines and diagram boxes, reviewed marks persist, and the layout works on a phone-width screen.
+- Open the reviewbook and check: navigation, the code is readable, files collapse and expand, complete-file views open, comments save on lines and diagram boxes, reviewed marks persist, and the layout works on a phone-width screen.
 - Testing must not change the person's saved comments or post anything to a chat.
