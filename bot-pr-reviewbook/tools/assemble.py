@@ -25,6 +25,7 @@ Python standard library only.
 """
 import argparse
 import collections
+import difflib
 import fnmatch
 import hashlib
 import json
@@ -197,8 +198,37 @@ def declarations(lines, title):
         re.compile(r"^\s*(?:[\w@]+\s+)*fun\s+`" + t + "`"),
         re.compile(r"^\s*" + TEST_CALLS + r"\s*\(?\s*(['\"`])" + t + r"\1"),
     ]
-    return [i for i, line in enumerate(lines)
-            if not COMMENT_LINE.match(line) and any(p.match(line) for p in patterns)]
+    call_open = re.compile(r"^\s*" + TEST_CALLS + r"\s*\(\s*$")
+    title_next = re.compile(r"^\s*(['\"`])" + t + r"\1")
+    out, in_block = [], False
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if in_block:
+            in_block = "*/" not in s
+            continue
+        if s.startswith("/*"):
+            in_block = "*/" not in s[2:]
+            continue
+        if COMMENT_LINE.match(line):
+            continue
+        if any(p.match(line) for p in patterns):
+            out.append(i)
+        elif call_open.match(line):
+            j = i + 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            if j < len(lines) and title_next.match(lines[j]):
+                out.append(i)
+    return out
+
+
+def line_map(a, b):
+    """For each 0-based line of `a` left unchanged in `b`, its 0-based line in `b`."""
+    out = {}
+    for tag, i1, i2, j1, _ in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "equal":
+            out.update({i: j1 + i - i1 for i in range(i1, i2)})
+    return out
 
 
 OPEN, CLOSE = "([{", ")]}"
@@ -264,6 +294,12 @@ def test_span(lines, i):
             while end > k + 1 and not lines[end - 1].strip():
                 end -= 1
             return lines[start:end]
+        if "{" not in code and not code.rstrip().endswith((";", ",")):
+            n = k + 1
+            while n < len(lines) and not lines[n].strip():
+                n += 1
+            if n < len(lines) and lines[n].strip().startswith("{"):
+                continue  # the body opens on the next line, as in C# or Allman-style Java
         return lines[start:k + 1] if seen and depth == 0 else None
     return None
 
@@ -344,16 +380,6 @@ def check_test(t, label, ctx):
                 bad.append(f"test {name!r} is not declared in {where} at {rev} ({DECLARATION_HELP})")
             elif decls:
                 found[side] = (lines, decls)
-        # A new test adds a declaration and a removed test takes one away. Comparing how often the title is
-        # declared at each revision keeps a same-titled test in another suite from hiding the change.
-        gone = {"new": "base", "removed": "head"}.get(change)
-        kept = {"base": "head", "head": "base"}.get(gone)
-        if gone and counts.get(gone, 0) > 0 and counts[gone] >= counts.get(kept, 0):
-            rev = "the head" if gone == "head" else "the base"
-            extra = (f" (declared {counts[kept]} times at the {kept} and {counts[gone]} at the {gone})"
-                     if max(counts.values()) > 1 else "")
-            bad.append(f"test {title!r} is {'already' if gone == 'base' else 'still'} declared in {files[gone][0]} "
-                       f"at {rev}, so it is not {change}{extra}")
     for key, side, which in (("line", "head", "title"), ("baseLine", "base", "oldTitle")):
         n, where = t.get(key), files[side][0]
         if side not in wanted_sides:
@@ -364,6 +390,11 @@ def check_test(t, label, ctx):
             continue  # a missing declaration or file is already reported
         lines, decls = found[side]
         if n is None:
+            if len(decls) > 1 and side == "base" and len(found.get("head", (None, []))[1]) == 1:
+                mapped = line_map(found["head"][0], lines).get(found["head"][1][0])
+                if mapped in decls:
+                    found["base"] = (lines, [mapped])
+                    continue
             if len(decls) > 1:
                 bad.append(f"test {titles[which]!r} is declared {len(decls)} times in {where} at the {side} "
                            f"(lines {', '.join(str(d + 1) for d in decls)}); give {key} to say which")
@@ -373,6 +404,18 @@ def check_test(t, label, ctx):
                        f"(line {', '.join(str(d + 1) for d in decls)})")
         else:
             found[side] = (lines, [n - 1])
+    if change in ("new", "removed"):
+        # The cited test must be the one the PR adds or deletes: it has no unchanged counterpart at the other
+        # revision, even when a test with the same title survives in another suite.
+        keep, gone = ("head", "base") if change == "new" else ("base", "head")
+        rev = "the base" if gone == "base" else "the head"
+        stays = f"is {'already' if gone == 'base' else 'still'} declared in {files[gone][0]} at {rev}, so it is not {change}"
+        if gone in found and keep not in found:
+            bad.append(f"test {title!r} {stays}")
+        elif gone in found and len(found[keep][1]) == 1:
+            mapped = line_map(found[keep][0], found[gone][0]).get(found[keep][1][0])
+            if mapped in found[gone][1]:
+                bad.append(f"test {title!r} {stays}: line {found[keep][1][0] + 1} is unchanged at line {mapped + 1}")
     same = None
     if not bad and change in ("changed", "relevant") and "head" in found and "base" in found:
         spans = [test_span(found[s][0], found[s][1][0]) for s in ("head", "base")]
@@ -444,6 +487,14 @@ def build_items(raw_items, display, base_lines, head_lines, anchor, where, ctx, 
             hit = [r for r in display if r.get(side) is not None and start <= r[side] <= end]
             if not hit:
                 bad.append(f"{side} lines {start}-{end} are not shown in this block")
+            elif status == "new" and not any(r["kind"] == "add" for r in hit):
+                bad.append(f"a new item must cover at least one added line, and new lines {start}-{end} are unchanged")
+            elif status == "removed" and not any(r["kind"] == "del" for r in hit):
+                bad.append(f"a removed item must cover at least one removed line, and old lines {start}-{end} are unchanged")
+            elif status == "changed" and not any(r["kind"] == "add" for r in hit) and not (
+                    is_line(it.get("oldStart")) and is_line(it.get("oldEnd")) and any(
+                        r["kind"] == "del" and it["oldStart"] <= r["old"] <= it["oldEnd"] for r in display)):
+                bad.append(f"a changed item must cover an added line, or give oldStart-oldEnd covering a removed line")
         if status == "changed" and not (as_text(it.get("before")) and as_text(it.get("now"))):
             bad.append("a changed item needs before and now")
         if status == "removed" and not as_text(it.get("whyRemoved")):
@@ -519,6 +570,10 @@ def check_verdict(v, where, ctx, problems):
     for i, c in enumerate(changes):
         if not isinstance(c, dict) or not (as_text(c.get("title")) and as_text(c.get("body"))):
             bad.append(f"change {i + 1} needs title and body as text")
+            continue
+        wrong = [key for key in ("file", "draft") if c.get(key) is not None and not as_text(c[key])]
+        if wrong:
+            bad.append(f"change {i + 1}: {' and '.join(wrong)} must be text")
             continue
         if c.get("line") is not None and not (is_line(c["line"]) and as_text(c.get("file"))):
             bad.append(f"change {i + 1}: line needs a file and must be a line number")

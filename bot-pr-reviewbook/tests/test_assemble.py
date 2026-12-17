@@ -627,6 +627,63 @@ class AssembleTest(unittest.TestCase):
             self.assertProblem(problems, "needs why as text")
             self.assertProblem(problems, "needs title as text")
 
+    # ------------------------------------------------------------------ review cycle 4
+    def test_brace_on_the_next_line_is_part_of_the_test(self):
+        base = "public void TestUpload()\n{\n    Assert.Equal(1, F());\n}\n"
+        head = "public void TestUpload()\n{\n    Assert.Equal(2, F());\n}\n"
+        ctx = self.ctx({"t.py": head}, {"t.py": base})
+        problems, _ = assemble.check_test(self.case("relevant", test="TestUpload"), "t", ctx)
+        self.assertProblem(problems, "so this PR edits it")
+        self.assertEqual(assemble.check_test(self.case("changed", test="TestUpload"), "t", ctx)[0], [])
+
+    def test_new_or_removed_test_must_be_the_unmatched_occurrence(self):
+        a = "describe('a', () => {\n  it('returns null', () => {\n    expect(a()).toBe(null)\n  })\n})\n"
+        b = "describe('b', () => {\n  it('returns null', () => {\n    expect(b()).toBe(null)\n  })\n})\n"
+        ctx = self.ctx({"t.py": a + b}, {"t.py": a})
+        problems, _ = assemble.check_test(self.case("new", test="returns null", line=2), "t", ctx)
+        self.assertProblem(problems, "is already declared in t.py at the base, so it is not new: line 2 is unchanged at line 2")
+        self.assertEqual(assemble.check_test(self.case("new", test="returns null", line=7), "t", ctx)[0], [])
+        ctx = self.ctx({"t.py": a}, {"t.py": a + b})
+        problems, _ = assemble.check_test(self.case("removed", test="returns null", baseLine=2, result=None), "t", ctx)
+        self.assertProblem(problems, "is still declared in t.py at the head, so it is not removed")
+        self.assertEqual(assemble.check_test(self.case("removed", test="returns null", baseLine=7, result=None), "t", ctx)[0], [])
+
+    def test_repeated_base_title_is_matched_through_the_diff(self):
+        a = "describe('a', () => {\n  it('returns null', () => {\n    expect(a()).toBe(null)\n  })\n})\n"
+        b = "describe('b', () => {\n  it('returns null', () => {\n    expect(b()).toBe(null)\n  })\n})\n"
+        ctx = self.ctx({"t.py": a + b.replace("b()", "c()")}, {"t.py": a + b})
+        self.assertEqual(assemble.check_test(self.case("relevant", test="returns null", line=2), "t", ctx)[0], [])
+        problems, _ = assemble.check_test(self.case("relevant", test="returns null", line=7), "t", ctx)
+        self.assertProblem(problems, "so this PR edits it: list it as changed, not relevant")
+
+    def test_multiline_calls_count_and_block_comments_do_not(self):
+        src = "test(\n  'adds one',\n  () => {\n    expect(f()).toBe(1)\n  },\n)\n"
+        ctx = self.ctx({"t.py": src}, {"t.py": src})
+        self.assertEqual(assemble.check_test(self.case("relevant", test="adds one", line=1), "t", ctx)[0], [])
+        hidden = "/*\ntest('adds one', () => {\n  expect(f()).toBe(1)\n})\n*/\n"
+        ctx = self.ctx({"t.py": hidden}, {"t.py": hidden})
+        problems, _ = assemble.check_test(self.case("relevant", test="adds one"), "t", ctx)
+        self.assertProblem(problems, "'adds one' is not declared in t.py at the head")
+
+    def test_new_and_removed_items_cover_changed_lines(self):
+        content, _, _ = self.run_assemble()
+        block = next(b for s in content["steps"] if s["id"] == "reject" for b in s["blocks"] if b["file"] == "src/upload.py")
+        context = next(r["new"] for r in block["rows"] if r.get("kind") == "context" and r.get("new"))
+        authored = copy.deepcopy(self.authored)
+        item = self.explanation(authored, "reject", "src/upload.py")["items"][0]
+        item.update(status="new", start=context, end=context, tests=[])
+        item.pop("before", None), item.pop("now", None), item.pop("oldStart", None), item.pop("oldEnd", None)
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "a new item must cover at least one added line")
+
+    def test_verdict_file_and_draft_must_be_text(self):
+        authored = copy.deepcopy(self.authored)
+        change = next(s for s in authored["steps"] if s["id"] == "reject")["verdict"]["changes"][0]
+        change.pop("line")
+        change["file"], change["draft"] = ["src/upload.py"], {"text": "x"}
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "change 1: file and draft must be text")
+
 
 class ActionsStateTest(unittest.TestCase):
     def setUp(self):

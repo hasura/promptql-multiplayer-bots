@@ -734,6 +734,7 @@ function Diff({ block, startCollapsed = false }: { block: Block; startCollapsed?
   const doneKey = 'done:' + block.anchor
   const reviewed = !!api.viewed[doneKey]
   const staleMark = !reviewed && !!api.stale[doneKey]
+  const shared = d.steps.filter(s => s.blocks.some(b => b.file === block.file)).length > 1
   const [open, setOpen] = useState(!startCollapsed && !reviewed)
   const toggleRef = useRef<HTMLButtonElement>(null)
   const headIntoView = () =>
@@ -958,7 +959,11 @@ function Diff({ block, startCollapsed = false }: { block: Block; startCollapsed?
             {reviewed ? '✓ File reviewed' : staleMark ? 'Mark file reviewed again' : 'Mark file reviewed'}
           </button>
           <span className="fine">
-            {reviewed ? 'Click to undo.' : 'Marks the whole file as reviewed and collapses it.'}
+            {reviewed
+              ? 'Click to undo.'
+              : shared
+                ? "Marks this step's changes to the file as reviewed and collapses them. Other steps keep their own marks."
+                : 'Marks the whole file as reviewed and collapses it.'}
           </span>
         </div>
       </div>
@@ -1532,7 +1537,16 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
   const c = usePromptQlArtifact<{ comments: Comment[] }>(COMMENTS)
   const exec = usePromptQlExecuteProgram()
   const persist = usePromptQlExecuteProgram()
-  const comments = c.status === 'ready' && Array.isArray(c.data?.comments) ? c.data.comments : []
+  const comments = useMemo(
+    () =>
+      (c.status === 'ready' && Array.isArray(c.data?.comments) ? c.data.comments : []).map(x =>
+        // Comments left on a step's finding in format 1 belong to that step's verdict now.
+        x.anchor.startsWith('finding-')
+          ? { ...x, anchor: 'verdict-' + x.anchor.slice('finding-'.length) }
+          : x,
+      ),
+    [c.status, c.data],
+  )
   const pending = comments.filter(x => !x.resolved && !x.sent)
   const marks = useMemo(() => {
     const current: Record<string, boolean> = {}

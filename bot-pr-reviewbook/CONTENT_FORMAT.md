@@ -78,7 +78,7 @@ The verdict closes the step:
 | `summary` | yes | The conclusion and the evidence behind it. |
 | `changes` | for `changes` | The changes requested, in order. At least one when `status` is `changes`; none when it is `approved`. |
 
-Each change has a `title` and `body`, and optionally `draft` (a GitHub comment the reviewer can post), `file`, and `line` (a line number in the PR version of `file`; it needs `file`). `file` must exist at the head: a file this PR deletes is refused. A `line` must lie within the file, so a file the PR does not change must be fetched with `tools/fetch_pr.py --source PATH`. The page numbers the changes, links each to its file and shows the draft marked "not posted". The fields `checked`, `result`, `limits` and `finding` are refused.
+Each change has a `title` and `body`, and optionally, all as text, `draft` (a GitHub comment the reviewer can post), `file`, and `line` (a line number in the PR version of `file`; it needs `file`). `file` must exist at the head: a file this PR deletes is refused. A `line` must lie within the file, so a file the PR does not change must be fetched with `tools/fetch_pr.py --source PATH`. The page numbers the changes, links each to its file and shows the draft marked "not posted". The fields `checked`, `result`, `limits` and `finding` are refused.
 
 ## ownership
 
@@ -131,7 +131,7 @@ Item fields:
 
 | Field | Required | Meaning |
 |---|---|---|
-| `start`, `end` | yes | The item's lines: new lines for `new` and `changed`, old lines for `removed`. Both lie within the file, and at least one is shown in this block. |
+| `start`, `end` | yes | The item's lines: new lines for `new` and `changed`, old lines for `removed`. Both lie within the file, and at least one is shown in this block. A `new` item covers at least one added line and a `removed` item at least one removed line; a `changed` item covers an added line or has `oldStart`–`oldEnd` covering a removed one. |
 | `kind` | yes | `function`, `method`, `component`, `hook`, `class`, `constant`, `variable`, `type`, `test`, `sql`, `graphql`, `setting` or `other`. |
 | `name` | yes | The name as written in the code. It identifies the item for comments and reviewed marks, so two items in one block cannot share a name and side. |
 | `status` | yes | `new`, `changed` or `removed`. |
@@ -148,7 +148,7 @@ Test case fields:
 |---|---|---|
 | `change` | yes | `new`, `changed`, `removed` or `relevant`. |
 | `test` | yes | The exact title, as declared in the test file (see below). |
-| `file` | yes | The test file, by its path at the head. For `new`, `changed` and `removed` it must be a file this PR changes. A `relevant` test in a file the PR does not change must be fetched with `tools/fetch_pr.py --source PATH`. |
+| `file` | yes | The test file, by its path in the PR's file list: the path at the head, or the deleted path when the PR removes the whole file. For `new`, `changed` and `removed` it must be a file this PR changes. A `relevant` test in a file the PR does not change must be fetched with `tools/fetch_pr.py --source PATH`. |
 | `line`, `baseLine` | no | The line that declares the test at the head and at the base (`oldTitle` for `baseLine`). Required at a revision where the title is declared more than once. A `new` test has no `baseLine` and a `removed` test has no `line`. |
 | `scenario`, `output` | yes | Setup and call; what the test expects. For `removed`, what it used to check. |
 | `before` | for `changed` | `{"scenario": "...", "output": "..."}` before the PR. |
@@ -169,9 +169,9 @@ Each kind of test must match both revisions. A renamed test file is read under i
 | `removed` | `test` is absent | `test` is present |
 | `relevant` | `test` is present | `test` is present |
 
-A `new` test must be declared more often at the head than at the base, and a `removed` test more often at the base, so a test with the same title in another suite does not hide the change.
+A `new` test's declaration must not be an unchanged line of the base, and a `removed` test's must not be an unchanged line of the head, so citing a surviving test with the same title in another suite is refused. When a title is declared more than once at the base, a `changed` or `relevant` test is matched to its base occurrence through the diff; give `baseLine` if that fails. A title split from its call (`test(` on one line, the quoted title on the next) counts, with the call's line as the declaration; lines inside `/* ... */` do not.
 
-For `changed` and `relevant`, the whole test is also compared: its decorators or attributes, its declaration, and its body (the deeper-indented lines after a declaration ending in `:`, or everything up to where its brackets close). A `changed` test must differ between the revisions; a `relevant` test must be identical. When the end of a test cannot be told, such as a Ruby `do ... end` block, the assembler warns that the comparison was not made.
+For `changed` and `relevant`, the whole test is also compared: its decorators or attributes, its declaration, and its body (the deeper-indented lines after a declaration ending in `:`, or everything up to where its brackets close, including a `{` body that opens on the next line). A `changed` test must differ between the revisions; a `relevant` test must be identical. When the end of a test cannot be told, such as a Ruby `do ... end` block, the assembler warns that the comparison was not made.
 
 Every block needs a summary except generated files, which show their verification instead. A file that is only renamed needs one too. Every removed line in code, test and configuration files, other than blank lines, comments, imports and closing brackets, must fall inside a `removed` item or a `changed` item's `oldStart`–`oldEnd`. The fields `explanation` and `notes` are refused; use `summary`, `points` and `items`. There is at most one explanation per step and file, and every explanation must match a text block: a change without a text diff is described in its `nonText` entry instead.
 

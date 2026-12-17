@@ -62,7 +62,7 @@ Function, method, component, hook, query and GraphQL items get a `tests` list. A
 
 - `new`: tests this PR adds that exercise the item.
 - `changed`: tests this PR edits. Give `before` (the old scenario and output), the current scenario and output, and `whatChanged`: one sentence on what the edit checks now and why the PR needed it. If the test was renamed, give `oldTitle`.
-- `removed`: tests this PR deletes. Say what they checked, and give the base line in `baseLine`.
+- `removed`: tests this PR deletes. Say what they checked, give the base line in `baseLine` and no `line`, and leave `result` unset.
 - `relevant`: tests this PR does not touch that still exercise the item's changed behaviour. Give `why`. When the test file is not part of the PR, fetch it with `tools/fetch_pr.py --source PATH` so the title can be checked. Be strict: include a test only if it calls the item, directly or through one caller, and checks behaviour the PR changes. List nothing just because it is in the same file. Count the untouched tests you left out in `testsHidden`.
 
 For every case:
@@ -71,7 +71,7 @@ For every case:
 - `output`: what the test expects the code to do or return, with the real values. Example: "`upload()` raises `TooLarge`; nothing is saved."
 - `direct`: `false` when the test reaches the item through another function.
 - `result`: `pass` or `fail` from the test run you recorded under `verification`, with `verification.revision` set to the head; `null` if that run did not include the test. Never guess a result.
-- `test` is the test's exact title as declared in the file, and `line` is the line that declares it. A test you only edited is `changed`, never `relevant`; the assembler compares the test at both revisions.
+- `test` is the test's exact title as declared in the file, and `line` is the line that declares it. A `removed` test gives `baseLine` instead of `line`, has no `result`, and uses the deleted path when the PR removes the whole file. A test you only edited is `changed`, never `relevant`; the assembler compares the test at both revisions.
 
 ## Account for every change
 

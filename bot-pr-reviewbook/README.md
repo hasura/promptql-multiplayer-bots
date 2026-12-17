@@ -16,7 +16,7 @@ The screenshot shows the bundled sample, `acme/notes-service#42`, a fictional pu
 4. **Diagrams where they help.** Boxes mark new, changed, removed or unchanged parts and link to the steps that implement them.
 5. **Comments everywhere.** A + on every code line (diff or complete file, original or PR version), every diagram box and arrow, every step, verdict, file explanation and function note. Comments keep the exact file, line, code and revision. Send posts the open ones to the bot's chat; nothing goes to GitHub.
 6. **Nothing left out.** A file ledger reconciled with GitHub. Every added and removed line belongs to one step, and every line number is checked against the real files. Generated files stay in the review, labelled with how the bot verified them. Changes with no text diff are listed and flagged if they could not be inspected.
-7. **Reviewer state.** Mark steps, file explanations and function notes reviewed. Mark a whole file reviewed at its end, which collapses it and labels it reviewed. Switch light and dark themes, and keep both across visits. Marks made on an earlier revision are flagged.
+7. **Reviewer state.** Mark steps, file explanations and function notes reviewed. Mark a file reviewed at its end, which collapses it and labels it reviewed; when a file appears in several steps, each step's part is marked separately. Switch light and dark themes, and keep both across visits. Marks made on an earlier revision are flagged.
 
 The page is a static artifact built with PromptQL's `ui-build`, so it needs no VM to view. Building it uses a VM for the scripts.
 
