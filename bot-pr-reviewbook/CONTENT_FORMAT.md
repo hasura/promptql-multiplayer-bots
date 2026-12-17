@@ -68,7 +68,7 @@ Labels are A, B, C… in order unless `label` is given. `uses` lists groups this
 }
 ```
 
-`title`, `why` and `verdict` are required. `label` overrides the automatic label. Labels are `A.1`, `A.2`… within a group, or `1`, `2`… without groups.
+`id`, `title`, `why` and `verdict` are required. An `id` is 1 to 80 letters, digits, `-`, `_` or `.`, starting with a letter or digit. `label` overrides the automatic label. Labels are `A.1`, `A.2`… within a group, or `1`, `2`… without groups.
 
 The verdict closes the step:
 
@@ -78,7 +78,7 @@ The verdict closes the step:
 | `summary` | yes | The conclusion and the evidence behind it. |
 | `changes` | for `changes` | The changes requested, in order. At least one when `status` is `changes`; none when it is `approved`. |
 
-Each change has a `title` and `body`, and optionally `draft` (a GitHub comment the reviewer can post), `file`, and `line` (a line number in the PR version of `file`; it needs `file`). The page numbers the changes, links each to its file and shows the draft marked "not posted". The fields `checked`, `result`, `limits` and `finding` are refused.
+Each change has a `title` and `body`, and optionally `draft` (a GitHub comment the reviewer can post), `file`, and `line` (a line number in the PR version of `file`; it needs `file`). `file` must exist at the head: a file this PR deletes is refused. A `line` must lie within the file, so a file the PR does not change must be fetched with `tools/fetch_pr.py --source PATH`. The page numbers the changes, links each to its file and shows the draft marked "not posted". The fields `checked`, `result`, `limits` and `finding` are refused.
 
 ## ownership
 
@@ -137,7 +137,7 @@ Item fields:
 | `status` | yes | `new`, `changed` or `removed`. |
 | `text` | yes | What it does. |
 | `before`, `now` | for `changed` | Old and new behaviour. |
-| `oldStart`, `oldEnd` | no | For `changed`: the old lines it replaces. Give both or neither. |
+| `oldStart`, `oldEnd` | no | For `changed`: the old lines it replaces. Give both or neither. Not allowed in a file this PR adds. |
 | `whyRemoved` | for `removed` | Why it goes. |
 | `tests` | for tested kinds | The test report (below). Required for `function`, `method`, `component`, `hook`, `sql` and `graphql` items: an empty list means the review found no test that exercises the item, and the page says so. Omit it for other kinds, such as types and constants. |
 | `testsHidden` | no | Untouched tests left out because they do not check the changed behaviour. |
@@ -147,9 +147,9 @@ Test case fields:
 | Field | Required | Meaning |
 |---|---|---|
 | `change` | yes | `new`, `changed`, `removed` or `relevant`. |
-| `test` | yes | The exact title, as written in the test file. |
+| `test` | yes | The exact title, as declared in the test file (see below). |
 | `file` | yes | The test file, by its path at the head. For `new`, `changed` and `removed` it must be a file this PR changes. A `relevant` test in a file the PR does not change must be fetched with `tools/fetch_pr.py --source PATH`. |
-| `line`, `baseLine` | no | Where the test starts at the head and at the base. The line must hold the title (`oldTitle` for `baseLine`). |
+| `line`, `baseLine` | no | The line that declares the test at the head and at the base (`oldTitle` for `baseLine`). |
 | `scenario`, `output` | yes | Setup and call; what the test expects. For `removed`, what it used to check. |
 | `before` | for `changed` | `{"scenario": "...", "output": "..."}` before the PR. |
 | `whatChanged` | for `changed` | One sentence. |
@@ -157,6 +157,8 @@ Test case fields:
 | `why` | for `relevant` | Why the untouched test matters to this change. |
 | `direct` | no | `false` when the test reaches the item through another function. |
 | `result` | no | `pass`, `fail` or `null`. Not set for `removed`. |
+
+A test counts as present only on a line that declares it: `def`, `func`, `fn`, `fun`, `function`, `void` or `class` followed by its exact name, or `it`, `test`, `describe`, `context`, `specify`, `scenario`, `example`, `suite`, `bench` or `t.Run` called with its exact title in quotes. A comment or a longer title that contains it does not count.
 
 Each kind of test must match both revisions. A renamed test file is read under its old path at the base.
 
@@ -167,7 +169,9 @@ Each kind of test must match both revisions. A renamed test file is read under i
 | `removed` | `test` is absent | `test` is present |
 | `relevant` | `test` is present | `test` is present |
 
-Every block needs a summary except generated files, which show their verification instead. Every removed line in code, test and configuration files, other than blank lines, comments, imports and closing brackets, must fall inside a `removed` item or a `changed` item's `oldStart`–`oldEnd`. The fields `explanation` and `notes` are refused; use `summary`, `points` and `items`.
+For `changed` and `relevant`, the test's declaration and body (its deeper-indented lines) are also compared. A `changed` test must differ between the revisions; a `relevant` test must be identical.
+
+Every block needs a summary except generated files, which show their verification instead. A file that is only renamed needs one too. Every removed line in code, test and configuration files, other than blank lines, comments, imports and closing brackets, must fall inside a `removed` item or a `changed` item's `oldStart`–`oldEnd`. The fields `explanation` and `notes` are refused; use `summary`, `points` and `items`.
 
 ## generated
 
@@ -228,17 +232,17 @@ Allowed on `purpose`, groups and steps. Boxes sit on a grid; arrows join boxes.
 }
 ```
 
-When any test case reports `pass` or `fail`, `verification.logs` must hold at least one log with text, and `verification.revision` must be the PR's head. If the tests ran on another commit, rerun them at the head or set the results to `null`.
+`summary` is a list of text, each log has a `title` and `text`, and `revision` is a commit hash of 7 to 40 lowercase hex characters. When any test case reports `pass` or `fail`, `verification.logs` must hold at least one log with text, and `verification.revision` must be the PR's head. If the tests ran on another commit, rerun them at the head or set the results to `null`.
 
 ## Artifacts on the bot
 
 | Artifact | Written by | Holds |
 |---|---|---|
 | `reviewbook_content` | `tools/assemble.py --upload` | Everything the page shows |
-| `reviewbook_state` | `app/reviewbook_actions.py` | Theme and reviewed marks, with the revision they were marked on. Keys are a step id, `scope`, `file:<block>` for a file explanation, `item:<block>:<item>` for an item note, or `done:<block>` for a whole file marked reviewed |
+| `reviewbook_state` | `app/reviewbook_actions.py` | Theme and reviewed marks, with the revision they were marked on. Keys are a step id, `scope`, `file:<block>` for a file explanation, `item:<block>:<item>` for an item note, or `done:<block>` for a whole file marked reviewed. Each value is the head revision the mark was made on; a mark from an earlier revision shows as not reviewed until it is made again |
 | `reviewbook_comments` | `app/reviewbook_actions.py` | Comments: anchor, text, status, and for code lines the file, side, line numbers, exact code and revision |
 | `reviewbook` | `app/reviewbook.run.json` | The interface |
 
 Comment anchors: a step id, `verdict-<step>`, `scope`, `ledger`, `review-result`, `verification`, `code-<file>-R<new line>` or `-L<old line>`, `file-<block>` for a file's explanation, `item-<block>:<item>` for an item, and `dg:<diagram>:node:<id>` or `dg:<diagram>:edge:<id>`.
 
-`<block>` is `<step id>:<path>` with the path percent-encoded, and `<item>` is the item's percent-encoded name, prefixed `old-` for a `removed` item. Both depend only on what the step, file and item are, so comments and reviewed marks stay attached when blocks are added, removed or reordered.
+`<block>` is `<step id>:<path>` with the path percent-encoded, or `h-` and a SHA-1 hash of that when it is longer than 300 characters. `<item>` is `new:` or `old:` (for a `removed` item) and the item's percent-encoded name, or a hash of the name when it is longer than 200 characters. Both depend only on what the step, file and item are, so comments and reviewed marks stay attached when blocks are added, removed or reordered.

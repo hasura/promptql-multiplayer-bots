@@ -25,6 +25,8 @@ STATE_ID = "reviewbook_state"
 COMMENTS_ID = "reviewbook_comments"
 CONTENT_ID = "reviewbook_content"
 MAX_TEXT = 5000
+MAX_KEY = 2000
+REVISION_RE = re.compile(r"^[0-9a-f]{7,64}$")
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 SEND = """
 mutation($threadId: String!, $message: String!, $timezone: String!, $agentResponseConfig: String) {
@@ -67,10 +69,19 @@ def clean_state(state):
         raise RuntimeError("--state must be a JSON object")
     theme = state.get("theme") if state.get("theme") in ("light", "dark") else "light"
     viewed = state.get("viewed") if isinstance(state.get("viewed"), dict) else {}
-    out = {"theme": theme, "viewed": {str(k)[:500]: True for k, v in viewed.items() if v}}
-    if isinstance(state.get("head"), str):
-        out["head"] = state["head"][:64]
-    return out
+    # Each mark keeps the head revision it was made on. Marks stored as `true` by an earlier
+    # interface take the state's single `head`, or no revision when there is none.
+    legacy = state.get("head") if isinstance(state.get("head"), str) and REVISION_RE.match(state["head"]) else ""
+    marks = {}
+    for key, value in viewed.items():
+        key = str(key)
+        if len(key) > MAX_KEY:
+            raise RuntimeError(f"a reviewed mark id is longer than {MAX_KEY} characters")
+        if value is True:
+            marks[key] = legacy
+        elif isinstance(value, str) and (value == "" or REVISION_RE.match(value)):
+            marks[key] = value
+    return {"theme": theme, "viewed": marks}
 
 
 def clean_context(context):
@@ -93,11 +104,13 @@ async def comment(args):
         for key in ("id", "anchor", "label", "text"):
             if not isinstance(c.get(key), str) or not c[key].strip():
                 raise RuntimeError(f"comment.{key} must be a non-empty string")
+        if len(c["anchor"]) > MAX_KEY:
+            raise RuntimeError(f"comment.anchor is longer than {MAX_KEY} characters")
         if any(x.get("id") == c["id"] for x in comments):
             executor.print("Comment already saved")
             return
         item = {
-            "id": c["id"][:80], "anchor": c["anchor"][:500], "label": c["label"][:300],
+            "id": c["id"][:80], "anchor": c["anchor"], "label": c["label"][:300],
             "text": c["text"].strip()[:MAX_TEXT], "ts": datetime.now(timezone.utc).isoformat(),
             "resolved": False, "sent": False,
         }
@@ -202,7 +215,7 @@ async def main():
         except json.JSONDecodeError as exc:
             raise RuntimeError(f"--state is not valid JSON: {exc}")
         await store(STATE_ID, "Reviewbook reviewer state", state)
-        executor.print(f"Saved: theme={state['theme']}, {len(state['viewed'])} reviewed")
+        executor.print(f"Saved: theme={state['theme']}, {len(state['viewed'])} reviewed marks")
     elif args.action == "comment":
         await comment(args)
     else:

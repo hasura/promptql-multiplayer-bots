@@ -81,6 +81,8 @@ The interface is built in the bot's program runtime, not on the VM. Read each of
 
 To refresh the content later, rerun 3.5; the page picks up the new content without rebuilding.
 
+The page and the content must use the same content format. A reviewbook built with an earlier version of this kit uses format 1: move its `authored.json` to the fields in [CONTENT_FORMAT.md](CONTENT_FORMAT.md) (file `summary`, `points` and `items`, and a step `verdict`), rerun 3.5, and rebuild the interface with 3.6. Reviewed marks carry over and show as made on an earlier version; comments are kept.
+
 ### 3.7 Check and hand over
 
 Open the reviewbook and check it (see [TESTS.md](TESTS.md)). Then hand it over with a short summary of the verdicts.

@@ -2179,6 +2179,15 @@ section,
   border-radius: 5px;
   box-shadow: none;
 }
+.head-stale {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px dashed var(--line);
+  padding: 0 8px;
+  border-radius: 999px;
+}
 .head-reviewed {
   font-size: 10px;
   font-weight: 700;

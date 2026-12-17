@@ -216,8 +216,8 @@ interface Comment {
 }
 interface State {
   theme: string
-  viewed: Record<string, boolean>
-  head?: string
+  /** Each reviewed mark, with the head revision it was made on. */
+  viewed: Record<string, string>
 }
 const DataCtx = createContext<Content | null>(null)
 function useData() {
@@ -230,9 +230,22 @@ const Ctx = createContext<{
   busy: boolean
   op: (kind: string, c: Comment | string) => Promise<boolean>
   viewed: Record<string, boolean>
+  stale: Record<string, boolean>
   saving: boolean
   toggleViewed: (id: string) => void
-}>({ comments: [], busy: false, op: async () => false, viewed: {}, saving: false, toggleViewed: () => {} })
+}>({
+  comments: [],
+  busy: false,
+  op: async () => false,
+  viewed: {},
+  stale: {},
+  saving: false,
+  toggleViewed: () => {},
+})
+function blobUrl(repo: string, rev: string, path: string, line?: number | null) {
+  const encoded = path.split('/').map(encodeURIComponent).join('/')
+  return 'https://github.com/' + repo + '/blob/' + rev + '/' + encoded + (line ? '#L' + line : '')
+}
 function BoxActions({ anchor, label, reviewId }: { anchor: string; label: string; reviewId: string }) {
   const r = useContext(Ctx)
   const done = !!r.viewed[reviewId]
@@ -243,10 +256,16 @@ function BoxActions({ anchor, label, reviewId }: { anchor: string; label: string
         className={'box-reviewed ' + (done ? 'is-on' : '')}
         disabled={r.saving}
         aria-pressed={done}
-        title={done ? 'Click to undo' : 'Mark this explanation as reviewed'}
+        title={
+          done
+            ? 'Click to undo'
+            : r.stale[reviewId]
+              ? 'Reviewed on an earlier version of this PR'
+              : 'Mark this explanation as reviewed'
+        }
         onClick={() => r.toggleViewed(reviewId)}
       >
-        {done ? '✓ Reviewed' : 'Mark reviewed'}
+        {done ? '✓ Reviewed' : r.stale[reviewId] ? 'Mark reviewed again' : 'Mark reviewed'}
       </button>
       <Thread anchor={anchor} label={label} />
     </div>
@@ -508,12 +527,7 @@ function TestLink({
   const d = useData()
   const path = rev === d.meta.base ? (t.baseFile ?? t.file) : t.file
   return (
-    <a
-      target="_blank"
-      rel="noreferrer"
-      title={title}
-      href={'https://github.com/' + d.meta.repo + '/blob/' + rev + '/' + path + (line ? '#L' + line : '')}
-    >
+    <a target="_blank" rel="noreferrer" title={title} href={blobUrl(d.meta.repo, rev, path, line)}>
       <code>
         {path.split('/').pop()}
         {line ? ':' + line : ''}
@@ -719,7 +733,9 @@ function Diff({ block, startCollapsed = false }: { block: Block; startCollapsed?
   const [fullSide, setFullSide] = useState<'old' | 'new'>(block.status === 'removed' ? 'old' : 'new')
   const doneKey = 'done:' + block.anchor
   const reviewed = !!api.viewed[doneKey]
+  const staleMark = !reviewed && !!api.stale[doneKey]
   const [open, setOpen] = useState(!startCollapsed && !reviewed)
+  const toggleRef = useRef<HTMLButtonElement>(null)
   const headIntoView = () =>
     requestAnimationFrame(() => {
       const el = document.getElementById(block.id)
@@ -733,6 +749,7 @@ function Diff({ block, startCollapsed = false }: { block: Block; startCollapsed?
     if (!reviewed) {
       setOpen(false)
       headIntoView()
+      requestAnimationFrame(() => toggleRef.current?.focus())
     }
     api.toggleViewed(doneKey)
   }
@@ -751,14 +768,14 @@ function Diff({ block, startCollapsed = false }: { block: Block; startCollapsed?
   const hasNew = block.file in d.source
   const hasOld = basePath in d.sourceBase
   const fullText = fullSide === 'new' ? (d.source[block.file] ?? '') : (d.sourceBase[basePath] ?? '')
-  const fileUrl = (rev: string, path: string) =>
-    'https://github.com/' + d.meta.repo + '/blob/' + rev + '/' + path
+  const fileUrl = (rev: string, path: string) => blobUrl(d.meta.repo, rev, path)
   return (
     <div className={'diff-block' + (open ? '' : ' is-collapsed')} id={block.id}>
       <div className="diff-head">
         <button
           type="button"
           className="collapse-toggle"
+          ref={toggleRef}
           aria-expanded={open}
           aria-label={(open ? 'Collapse ' : 'Expand ') + block.file}
           title={open ? 'Collapse this file' : 'Expand this file'}
@@ -777,6 +794,7 @@ function Diff({ block, startCollapsed = false }: { block: Block; startCollapsed?
           )}
           <span className="badge">{FILE_STATUS[block.status] ?? block.status}</span>
           {reviewed && <span className="head-reviewed">✓ Reviewed</span>}
+          {staleMark && <span className="head-stale">Reviewed on an earlier version</span>}
         </div>
         <span className="delta">
           +{block.add} −{block.del}
@@ -935,7 +953,7 @@ function Diff({ block, startCollapsed = false }: { block: Block; startCollapsed?
             aria-pressed={reviewed}
             onClick={markFile}
           >
-            {reviewed ? '✓ File reviewed' : 'Mark file reviewed'}
+            {reviewed ? '✓ File reviewed' : staleMark ? 'Mark file reviewed again' : 'Mark file reviewed'}
           </button>
           <span className="fine">
             {reviewed ? 'Click to undo.' : 'Marks the whole file as reviewed and collapses it.'}
@@ -1156,12 +1174,17 @@ function navigateWithinWorkbook(event: MouseEvent<HTMLElement>) {
     .closest('.diff-block.is-collapsed')
     ?.querySelector<HTMLButtonElement>(':scope > .diff-head > .collapse-toggle')
     ?.click()
-  target.style.scrollMarginTop = '20px'
   target.tabIndex = -1
-  requestAnimationFrame(() => {
-    target.focus({ preventScroll: true })
-    target.scrollIntoView({ behavior: 'instant', block: 'start', inline: 'nearest' })
-  })
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      // Inside a file, keep the target clear of that file's sticky title bar.
+      const block = target.closest<HTMLElement>('.diff-block')
+      const head = block && block !== target ? block.querySelector<HTMLElement>(':scope > .diff-head') : null
+      target.style.scrollMarginTop = (head ? Math.ceil(head.getBoundingClientRect().height) + 12 : 20) + 'px'
+      target.focus({ preventScroll: true })
+      target.scrollIntoView({ behavior: 'instant', block: 'start', inline: 'nearest' })
+    }),
+  )
 }
 function diagramOwners(d: Content) {
   const m: Record<string, string> = {}
@@ -1427,19 +1450,7 @@ function VerdictView({ s }: { s: Step }) {
                 <Inline text={c.body} />
               </p>
               {c.file && (
-                <a
-                  href={
-                    'https://github.com/' +
-                    d.meta.repo +
-                    '/blob/' +
-                    d.meta.head +
-                    '/' +
-                    c.file +
-                    (c.line ? '#L' + c.line : '')
-                  }
-                  target="_blank"
-                  rel="noreferrer"
-                >
+                <a href={blobUrl(d.meta.repo, d.meta.head, c.file, c.line)} target="_blank" rel="noreferrer">
                   <code>
                     {c.file.split('/').pop()}
                     {c.line ? ':' + c.line : ''}
@@ -1521,7 +1532,13 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
   const persist = usePromptQlExecuteProgram()
   const comments = c.status === 'ready' && Array.isArray(c.data?.comments) ? c.data.comments : []
   const pending = comments.filter(x => !x.resolved && !x.sent)
-  const staleViewed = !!state.head && state.head !== d.meta.head && Object.keys(state.viewed).length > 0
+  const marks = useMemo(() => {
+    const current: Record<string, boolean> = {}
+    const stale: Record<string, boolean> = {}
+    for (const [id, rev] of Object.entries(state.viewed)) (rev === d.meta.head ? current : stale)[id] = true
+    return { current, stale }
+  }, [state.viewed, d.meta.head])
+  const staleCount = Object.keys(marks.stale).length
   async function op(kind: string, value: Comment | string) {
     setError('')
     const args =
@@ -1541,12 +1558,11 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
     return false
   }
   async function save(next: State) {
-    const withHead = { ...next, head: d.meta.head }
-    setState(withHead)
+    setState(next)
     const r = await persist.run({
       description: 'Remember the reviewbook theme and reviewed steps',
       entrypoint: ACTIONS,
-      arguments: ['--action', 'state', '--state', JSON.stringify(withHead)],
+      arguments: ['--action', 'state', '--state', JSON.stringify(next)],
     })
     if (r.outcome !== 'completed') setError(r.error || 'Could not save reviewer state.')
   }
@@ -1571,14 +1587,21 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
     if (r.outcome === 'completed') c.reload()
     else setError(r.error || 'Comments were not sent.')
   }
+  // A mark on the current head is undone; a missing or earlier-revision mark is set on the current head.
+  function toggleViewed(id: string) {
+    const viewed = { ...state.viewed }
+    if (viewed[id] === d.meta.head) delete viewed[id]
+    else viewed[id] = d.meta.head
+    void save({ ...state, viewed })
+  }
   function viewedButton(id: string) {
     return (
       <button
         disabled={persist.isRunning}
-        aria-pressed={!!state.viewed[id]}
-        onClick={() => void save({ ...state, viewed: { ...state.viewed, [id]: !state.viewed[id] } })}
+        aria-pressed={!!marks.current[id]}
+        onClick={() => toggleViewed(id)}
       >
-        {state.viewed[id] ? '✓ Reviewed' : 'Mark reviewed'}
+        {marks.current[id] ? '✓ Reviewed' : marks.stale[id] ? 'Mark reviewed again' : 'Mark reviewed'}
       </button>
     )
   }
@@ -1593,9 +1616,10 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
         comments,
         busy: exec.isRunning,
         op,
-        viewed: state.viewed,
+        viewed: marks.current,
+        stale: marks.stale,
         saving: persist.isRunning,
-        toggleViewed: id => void save({ ...state, viewed: { ...state.viewed, [id]: !state.viewed[id] } }),
+        toggleViewed,
       }}
     >
       <div className={'workbook ' + (state.theme === 'dark' ? 'dark' : '')}>
@@ -1606,7 +1630,7 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
           <ReviewMap
             collapsed={mapCollapsed}
             onToggle={() => setMapCollapsed(!mapCollapsed)}
-            viewed={state.viewed}
+            viewed={marks.current}
             comments={comments}
           />
           <header className="mast">
@@ -1644,10 +1668,11 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
             ))}
             <span>Read-only · nothing is posted to GitHub</span>
           </div>
-          {staleViewed && (
+          {staleCount > 0 && (
             <div className="notice">
-              Your reviewed marks were made on an earlier version ({state.head?.slice(0, 7)}). The PR has
-              changed since; re-check steps before relying on them.
+              {staleCount === 1 ? '1 reviewed mark was' : staleCount + ' reviewed marks were'} made on an
+              earlier version of this PR. They show as not reviewed until you check them again and mark them
+              on this version.
             </div>
           )}
           {error && (
@@ -1938,12 +1963,23 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
     </Ctx.Provider>
   )
 }
+/** Reviewed marks with their revisions; marks saved as `true` take the state's single `head`. */
+function readMarks(data: { viewed?: unknown; head?: unknown }) {
+  const out: Record<string, string> = {}
+  const legacy = typeof data.head === 'string' ? data.head : ''
+  if (data.viewed && typeof data.viewed === 'object')
+    for (const [id, rev] of Object.entries(data.viewed as Record<string, unknown>)) {
+      if (rev === true) out[id] = legacy
+      else if (typeof rev === 'string') out[id] = rev
+    }
+  return out
+}
 function Loaded({ d }: { d: Content }) {
-  const s = usePromptQlArtifact<State>(STATE)
+  const s = usePromptQlArtifact<{ theme?: string; viewed?: unknown; head?: unknown }>(STATE)
   if (s.status === 'loading') return <div className="boot">Loading reviewer preferences…</div>
   const initial: State =
     s.status === 'ready' && s.data && typeof s.data === 'object'
-      ? { theme: s.data.theme === 'dark' ? 'dark' : 'light', viewed: s.data.viewed ?? {}, head: s.data.head }
+      ? { theme: s.data.theme === 'dark' ? 'dark' : 'light', viewed: readMarks(s.data) }
       : { theme: 'light', viewed: {} }
   return (
     <DataCtx.Provider value={d}>

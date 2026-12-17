@@ -29,11 +29,14 @@ python3 tools/assemble.py --snapshot sample/snapshot.json --authored sample/auth
 15. Checks test cases: scenario and output present, the title found in the file at the right revision, new, changed and removed tests in changed files, `before` and `whatChanged` for changed tests, `why` for relevant ones, and results limited to pass, fail or null.
 16. Passes summaries, points, items and test reports through to the page in content format 2.
 17. Checks types: text fields must be text, line numbers must be whole numbers, and lists must be lists.
-18. Checks each test against both revisions: a new test is absent at the base, a removed test is absent at the head, a renamed test file is read under its old path, `line` and `baseLine` hold the title, and a cited file missing from the snapshot is reported with the `--source` fix.
-19. Requires a `tests` list for tested kinds, ranges inside the file, and paired `oldStart` and `oldEnd`.
-20. Accepts results only with a recorded log and `verification.revision` matching the head.
-21. Requires each step's verdict: `changes` lists at least one change, `approved` lists none, and `checked`, `result`, `limits` and `finding` are refused.
-22. Gives blocks and items anchors built from step, path and name, so they do not move when blocks are reordered, and refuses two items with the same name and side in one block.
+18. Checks each test against both revisions: a test counts only where it is declared, not in a comment or a longer title; a new test is absent at the base; a removed test is absent at the head; a renamed test file is read under its old path; `line` and `baseLine` point at the declaration; an edited test cannot be listed as relevant, nor an untouched one as changed; and a cited file missing from the snapshot is reported with the `--source` fix.
+19. Requires a `tests` list for tested kinds, ranges inside the file, and paired `oldStart` and `oldEnd`, and refuses an old range in an added file.
+20. Accepts results only with a recorded log and `verification.revision` matching the head, and checks the shape of `verification` and `result.evidence`.
+21. Requires each step's verdict: `changes` lists at least one change, `approved` lists none, a change's file exists at the head and its line within it, and `checked`, `result`, `limits` and `finding` are refused.
+22. Gives blocks and items anchors built from step, path, side and name, so they do not move when blocks are reordered, keeps them to a bounded length, and refuses two items with the same name and side in one block.
+23. Requires simple step ids, and a summary for a file that is only renamed.
+24. Encodes file paths in GitHub links.
+25. `app/reviewbook_actions.py` keeps each reviewed mark's full key and revision, gives marks from an earlier interface the old state's head, and refuses an overlong key rather than cutting it.
 
 ## Manual
 
@@ -44,14 +47,14 @@ Build the interface with the sample content and check, at desktop and phone widt
 3. Each file shows its bold summary and numbered points. Item notes appear under their code; changed items show Before this PR, then Now; removed items show why. The test report opens and closes and shows its groups and results; an empty report says no test exercises the item.
 4. Mark reviewed and + Comment work on file explanations and item notes, and the file title bar stays at the top while its code scrolls.
 5. Each step ends with its verdict: Approved, or Changes requested with numbered changes, file links and a suggested GitHub comment marked not posted. + Comment works on the verdict.
-6. The arrow in a file's title bar collapses and expands it. Test, generated and documentation files start collapsed. Mark file reviewed at a file's end collapses it and shows Reviewed in its title bar; jumping to a line in a collapsed file opens it.
+6. The arrow in a file's title bar collapses and expands it. Test, generated and documentation files start collapsed. Mark file reviewed at a file's end collapses it, shows Reviewed in its title bar and moves keyboard focus to the file's arrow; jumping to a line in a collapsed file opens it and lands below the title bar.
 7. The generated file shows its verification and its lines; the binary change is flagged not reviewed.
 8. A renamed file's complete-file view switches between the PR and original versions.
 9. The + on a code line opens a comment box under that line; diagram boxes and arrows open comment boxes.
 10. Navigation highlights the current step and shows reviewed and comment counts.
 11. Mark reviewed, theme, resolve, reopen and delete work and persist.
 12. Send posts one message to the bot listing each comment with its code and revision.
-13. Reviewed marks from an earlier revision show a warning.
+13. After the PR head changes, marks from the earlier revision show as not reviewed, with a notice and Mark reviewed again; changing the theme does not make them current.
 
 Use a test bot for step 12 so a real review is not disturbed.
 

@@ -71,7 +71,7 @@ For every case:
 - `output`: what the test expects the code to do or return, with the real values. Example: "`upload()` raises `TooLarge`; nothing is saved."
 - `direct`: `false` when the test reaches the item through another function.
 - `result`: `pass` or `fail` from the test run you recorded under `verification`, with `verification.revision` set to the head; `null` if that run did not include the test. Never guess a result.
-- `test` is the test's exact title as it appears in the file, and `line` is the line where it starts.
+- `test` is the test's exact title as declared in the file, and `line` is the line that declares it. A test you only edited is `changed`, never `relevant`; the assembler compares the test at both revisions.
 
 ## Account for every change
 

@@ -26,6 +26,7 @@ Python standard library only.
 import argparse
 import collections
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -150,11 +151,67 @@ def one_of(value, allowed):
     return isinstance(value, str) and value in allowed
 
 
-def title_pattern(title):
-    """A test title as a whole word when it is an identifier, or as a literal phrase otherwise."""
-    if re.fullmatch(r"\w+", title):
-        return re.compile(r"(?<!\w)" + re.escape(title) + r"(?!\w)")
-    return re.compile(re.escape(title))
+def text_list(value, where, problems):
+    """A list of non-empty strings, or a problem and an empty list."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(as_text(v) for v in value):
+        problems.append(f"{where} must be a list of text")
+        return []
+    return [as_text(v) for v in value]
+
+
+STEP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
+MAX_ANCHOR = 300
+MAX_ITEM_KEY = 200
+
+
+def block_anchor(step, path):
+    """The stable id of one step's lines in one file; a hash when the encoded path is very long."""
+    anchor = f"{step}:{quote(path, safe='')}"
+    return anchor if len(anchor) <= MAX_ANCHOR else "h-" + hashlib.sha1(anchor.encode()).hexdigest()
+
+
+def item_key(side, name):
+    """The stable id of an item within its block: its side and its encoded name."""
+    key = side + ":" + quote(name, safe="")
+    return key if len(key) <= MAX_ITEM_KEY else side + ":h-" + hashlib.sha1(name.encode()).hexdigest()
+
+
+# A test counts as present only where it is declared, never where its name merely appears.
+COMMENT_LINE = re.compile(r"^\s*(#|//|/\*|\*|--|;)")
+TEST_CALLS = r"(?:[\w$]+\.)*(?:it|test|describe|context|specify|scenario|example|suite|bench|Run)(?:\.[\w$]+)*"
+DECLARATION_HELP = ("a test counts only where it is declared: def, func, fn, fun, function, void or class followed by "
+                    "its exact name, or it, test, describe, context, specify, scenario, example, suite, bench or "
+                    "t.Run called with its exact title in quotes; commented-out lines do not count")
+
+
+def declarations(lines, title):
+    """0-based indices of the lines that declare the test titled `title`."""
+    t = re.escape(title)
+    patterns = [
+        re.compile(r"^\s*(?:[\w@]+\s+)*(?:def|func|fn|fun|function|void|class)\s+(?:\([^)]*\)\s*)?" + t + r"\s*[(\[:<{]"),
+        re.compile(r"^\s*(?:[\w@]+\s+)*fun\s+`" + t + "`"),
+        re.compile(r"^\s*" + TEST_CALLS + r"\s*\(?\s*(['\"`])" + t + r"\1"),
+    ]
+    return [i for i, line in enumerate(lines)
+            if not COMMENT_LINE.match(line) and any(p.match(line) for p in patterns)]
+
+
+def test_body(lines, i):
+    """The declaration line and the lines that belong to it: deeper-indented lines and a closing line."""
+    indent = len(lines[i]) - len(lines[i].lstrip())
+    j = i + 1
+    while j < len(lines):
+        line = lines[j]
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            if re.match(r"[)\]}]|end\b", line.strip()):
+                j += 1
+            break
+        j += 1
+    while j > i + 1 and not lines[j - 1].strip():
+        j -= 1
+    return lines[i:j]
 
 
 # Where each kind of test case must and must not appear: (revision, which title, must be there).
@@ -208,6 +265,7 @@ def check_test(t, label, ctx):
         "head": (path, status != "removed", ctx["head"].get(path)),
         "base": (base_path, status != "added", ctx["base"].get(base_path)),
     }
+    found = {}
     if change != "relevant" and status is None:
         bad.append(f"a {change} test must be in a file this PR changes, and {path} is not")
     else:
@@ -223,19 +281,35 @@ def check_test(t, label, ctx):
             if source is None:
                 bad.append(f"{where} at {rev} is not in the snapshot; fetch it with tools/fetch_pr.py --source {where}")
                 continue
-            found = any(title_pattern(name).search(line) for line in split_lines(source))
-            if wanted and not found:
-                bad.append(f"test {name!r} is not in {where} at {rev}")
-            elif found and not wanted:
-                bad.append(f"test {name!r} is {'already' if side == 'base' else 'still'} in {where} at {rev}, "
+            lines = split_lines(source)
+            decls = declarations(lines, name)
+            if wanted and not decls:
+                bad.append(f"test {name!r} is not declared in {where} at {rev} ({DECLARATION_HELP})")
+            elif decls and not wanted:
+                bad.append(f"test {name!r} is {'already' if side == 'base' else 'still'} declared in {where} at {rev}, "
                            f"so it is not {change}")
+            elif decls:
+                found[side] = (lines, decls)
     for key, side, which in (("line", "head", "title"), ("baseLine", "base", "oldTitle")):
-        n, (where, _, source) = t.get(key), files[side]
-        if n is None or source is None:
+        n, where = t.get(key), files[side][0]
+        if n is None or files[side][2] is None:
             continue
-        lines = split_lines(source)
-        if n > len(lines) or not title_pattern(titles[which]).search(lines[n - 1]):
-            bad.append(f"{key} {n} of {where} does not hold the title {titles[which]!r}")
+        if side not in found:
+            continue  # the missing declaration is already reported
+        lines, decls = found[side]
+        if n - 1 not in decls:
+            bad.append(f"{key} {n} of {where} is not where {titles[which]!r} is declared "
+                       f"(line {', '.join(str(d + 1) for d in decls)})")
+        else:
+            found[side] = (lines, [n - 1])
+    if not bad and change in ("changed", "relevant") and "head" in found and "base" in found:
+        same = test_body(found["head"][0], found["head"][1][0]) == test_body(found["base"][0], found["base"][1][0])
+        if change == "relevant" and not same:
+            bad.append(f"test {title!r} differs between the base and the head, so this PR edits it: "
+                       "list it as changed, not relevant")
+        if change == "changed" and same:
+            bad.append(f"test {title!r} is the same at the base and the head, so it is not changed; "
+                       "list it as relevant if it checks the changed behaviour")
     if bad:
         return [f"{label}: {b}" for b in bad], None
 
@@ -303,6 +377,8 @@ def build_items(raw_items, display, base_lines, head_lines, anchor, where, ctx, 
                 bad.append("only a changed item has oldStart and oldEnd")
             elif not (is_line(old_start) and is_line(old_end) and old_start <= old_end):
                 bad.append("oldStart and oldEnd must both be line numbers with oldStart <= oldEnd")
+            elif base_lines is None:
+                bad.append("there is no base version of this file, so a changed item has no oldStart-oldEnd")
             elif base_lines is not None and old_end > len(base_lines):
                 bad.append(f"oldEnd {old_end} is past the end of the base file")
         tests = it.get("tests")
@@ -314,7 +390,7 @@ def build_items(raw_items, display, base_lines, head_lines, anchor, where, ctx, 
         hidden = it.get("testsHidden", 0)
         if not (isinstance(hidden, int) and not isinstance(hidden, bool) and hidden >= 0):
             bad.append("testsHidden must be a whole number")
-        key = ("old-" if status == "removed" else "") + quote(name, safe="")
+        key = item_key(side, name)
         if name and key in keys:
             bad.append("another item in this block has the same name and side")
         keys.add(key)
@@ -344,7 +420,7 @@ def build_items(raw_items, display, base_lines, head_lines, anchor, where, ctx, 
     return out
 
 
-def check_verdict(v, where, problems):
+def check_verdict(v, where, ctx, problems):
     """Validate a step's verdict: approved, or changes requested with each change listed."""
     if not isinstance(v, dict):
         problems.append(f"{where} needs a verdict: {{\"status\": \"approved\" or \"changes\", \"summary\": ...}}")
@@ -370,6 +446,19 @@ def check_verdict(v, where, problems):
         if c.get("line") is not None and not (is_line(c["line"]) and as_text(c.get("file"))):
             bad.append(f"change {i + 1}: line needs a file and must be a line number")
             continue
+        path = as_text(c.get("file"))
+        if path:
+            source = ctx["head"].get(path)
+            if ctx["status"].get(path) == "removed":
+                bad.append(f"change {i + 1}: this PR deletes {path}; point at a file that exists at the head")
+                continue
+            if source is None and (path not in ctx["status"] or c.get("line") is not None):
+                bad.append(f"change {i + 1}: {path} at the head is not in the snapshot; "
+                           f"fetch it with tools/fetch_pr.py --source {path}")
+                continue
+            if c.get("line") is not None and c["line"] > len(split_lines(source)):
+                bad.append(f"change {i + 1}: line {c['line']} is past the end of {path} at the head")
+                continue
         item = {"title": as_text(c["title"]), "body": as_text(c["body"])}
         for key in ("draft", "file"):
             if as_text(c.get(key)):
@@ -410,8 +499,10 @@ def assemble(snapshot, authored, thread_id=None):
     if len(group_ids) != len(set(group_ids)):
         problems.append("group ids must be unique")
     step_ids = [s.get("id") for s in steps]
-    if len(step_ids) != len(set(step_ids)) or not all(isinstance(x, str) and x for x in step_ids):
-        problems.append("step ids must be unique non-empty strings")
+    if len(step_ids) != len(set(step_ids)) or not all(isinstance(x, str) and STEP_ID.fullmatch(x) for x in step_ids):
+        problems.append("step ids must be unique, 1 to 80 characters of letters, digits, '-', '_' or '.', "
+                        "starting with a letter or digit")
+    verdict_ctx = {"head": head_src, "status": {f.get("filename"): f.get("status") for f in snapshot.get("files", [])}}
 
     # Labels: A, B, ... for groups; A.1, A.2 within each group; 1, 2 without groups.
     out_groups = []
@@ -449,7 +540,7 @@ def assemble(snapshot, authored, thread_id=None):
         for key in ("checked", "result", "limits", "finding"):
             if key in s:
                 problems.append(f"step {s.get('id')!r}: {key} is not read; give the step a verdict instead")
-        verdict = check_verdict(s.get("verdict"), f"step {s.get('id')!r}", problems)
+        verdict = check_verdict(s.get("verdict"), f"step {s.get('id')!r}", verdict_ctx, problems)
         for target in s.get("serves", []):
             if target not in step_ids:
                 problems.append(f"step {s.get('id')!r} serves unknown step {target!r}")
@@ -512,7 +603,8 @@ def assemble(snapshot, authored, thread_id=None):
                 problems.append(f"{path}: 'verified' generated output needs the command and the evidence")
         gen_out = {k: gen.get(k, "") for k in ("status", "source", "generator", "command", "evidence")} if gen else None
         kind = "Generated" if gen else file_kind(path, kinds.get(path))
-        file_url = f"https://github.com/{repo}/blob/{head}/{path}" if status != "removed" else f"https://github.com/{repo}/blob/{base}/{f.get('previous_filename') or path}"
+        file_url = (f"https://github.com/{repo}/blob/{head}/{quote(path)}" if status != "removed"
+                    else f"https://github.com/{repo}/blob/{base}/{quote(f.get('previous_filename') or path)}")
         patch = f.get("patch")
         nt_entries = match_entry(non_text, path)
         textual = patch is not None and not f.get("binary") and not f.get("non_text")
@@ -532,7 +624,7 @@ def assemble(snapshot, authored, thread_id=None):
             info = {k: nt.get(k) for k in ("kind", "summary", "reviewed", "evidence")}
             info["base"] = (snapshot.get("binary") or {}).get(path, {}).get("base")
             info["head"] = (snapshot.get("binary") or {}).get(path, {}).get("head")
-            block = {"id": f"block-{serial}", "anchor": f"{nt['step']}:{quote(path, safe='')}", "file": path,
+            block = {"id": f"block-{serial}", "anchor": block_anchor(nt["step"], path), "file": path,
                      "previous": f.get("previous_filename"), "status": status, "add": f.get("additions", 0), "del": f.get("deletions", 0), "support": True, "kind": "Non-text",
                      "rows": [], "url": file_url, "contextStart": 0, "contextEnd": 0,
                      "summary": nt.get("summary", ""), "points": [], "items": [], "nonText": info, "generated": gen_out}
@@ -613,6 +705,8 @@ def assemble(snapshot, authored, thread_id=None):
                        "add": counts["add"], "del": counts["del"], "owners": owners, "url": file_url,
                        "kind": kind, "generated": gen_out, "nonText": None})
         for own in owners:
+            if own not in by_id:
+                continue  # reported as an ownership entry naming an unknown step
             display, owned = [], []
             for h in hunks:
                 rs = h["rows"]
@@ -648,14 +742,14 @@ def assemble(snapshot, authored, thread_id=None):
                 used_explanations.add((own, path))
             where = f"{path} in step {own}"
             exp = exp or {}
-            anchor = f"{own}:{quote(path, safe='')}"
+            anchor = block_anchor(own, path)
             items = build_items(exp.get("items"), display, before, final, anchor, where, test_ctx, problems)
             points = [as_text(p) for p in exp.get("points", []) if as_text(p)] if isinstance(exp.get("points", []), list) else []
             block = {"id": f"block-{serial}", "anchor": anchor, "file": path, "previous": f.get("previous_filename"), "status": status,
                      "add": add, "del": delete, "support": support, "kind": block_kind, "rows": display, "url": file_url,
                      "contextStart": start, "contextEnd": end, "summary": as_text(exp.get("summary")),
                      "points": points, "items": items, "generated": gen_out, "nonText": None}
-            if not block["summary"] and not gen and hunks:
+            if not block["summary"] and not gen:
                 problems.append(f"{where}: needs a summary of what this file does")
             if block_kind in REMOVAL_NOTE_KINDS:
                 for r in owned:
@@ -733,12 +827,27 @@ def assemble(snapshot, authored, thread_id=None):
     for s in out_steps:
         check_diagrams("step " + str(s["id"]), s["diagrams"])
 
-    verification = authored.get("verification") or {"summary": [], "logs": []}
+    raw_ver = authored.get("verification")
+    if raw_ver is not None and not isinstance(raw_ver, dict):
+        problems.append("verification must be an object")
+    raw_ver = raw_ver if isinstance(raw_ver, dict) else {}
+    verification = {"summary": text_list(raw_ver.get("summary"), "verification.summary", problems), "logs": []}
+    raw_logs = raw_ver.get("logs", [])
+    if not (isinstance(raw_logs, list) and all(isinstance(l, dict) and as_text(l.get("title")) and isinstance(l.get("text"), str)
+                                               for l in raw_logs)):
+        problems.append('verification.logs must be a list of {"title": ..., "text": ...}')
+    else:
+        verification["logs"] = [{"title": as_text(l["title"]), "text": l["text"]} for l in raw_logs]
+    if raw_ver.get("revision") is not None:
+        if not re.fullmatch(r"[0-9a-f]{7,40}", as_text(raw_ver["revision"])):
+            problems.append("verification.revision must be a commit hash of 7 to 40 lowercase hex characters")
+        else:
+            verification["revision"] = as_text(raw_ver["revision"])
     if test_ctx["results"]:
-        logs = verification.get("logs") if isinstance(verification, dict) else None
-        ran = as_text(verification.get("revision")) if isinstance(verification, dict) else ""
+        logs = verification["logs"]
+        ran = verification.get("revision", "")
         count = len(test_ctx["results"])
-        if not (isinstance(logs, list) and any(isinstance(l, dict) and as_text(l.get("text")) for l in logs)):
+        if not any(as_text(l["text"]) for l in logs):
             problems.append(f"{count} test case(s) report pass or fail, but verification.logs records no test run")
         if not ran:
             problems.append("test results need verification.revision: the commit the recorded tests ran on")
@@ -747,8 +856,17 @@ def assemble(snapshot, authored, thread_id=None):
                             "rerun the tests at the head or set the results to null")
 
     result = authored.get("result") or {}
-    if not str(result.get("headline", "")).strip():
+    if not isinstance(result, dict):
+        problems.append("result must be an object")
+        result = {}
+    if not as_text(result.get("headline")):
         problems.append("result.headline is required")
+    evidence = result.get("evidence") or []
+    if not (isinstance(evidence, list) and all(isinstance(e, dict) and as_text(e.get("value")) and as_text(e.get("label"))
+                                               for e in evidence)):
+        problems.append('result.evidence must be a list of {"value": ..., "label": ...}')
+        evidence = []
+    evidence = [{"value": as_text(e["value"]), "label": as_text(e["label"])} for e in evidence]
 
     total_add = sum(f["add"] for f in ledger)
     total_del = sum(f["del"] for f in ledger)
@@ -784,8 +902,8 @@ def assemble(snapshot, authored, thread_id=None):
         "source": {p: head_src[p] for p in text_paths if p in head_src},
         "sourceBase": {(f.get("previous") or f["path"]): base_src[f.get("previous") or f["path"]] for f in ledger if f["nonText"] is None and (f.get("previous") or f["path"]) in base_src},
         "coverage": summary,
-        "result": {"headline": result.get("headline", ""), "body": result.get("body", []),
-                   "evidence": result.get("evidence", []), "limits": result.get("limits", "")},
+        "result": {"headline": as_text(result.get("headline")), "body": text_list(result.get("body"), "result.body", problems),
+                   "evidence": evidence, "limits": as_text(result.get("limits"))},
         "verification": verification,
         "checks": snapshot.get("checks"),
     }
