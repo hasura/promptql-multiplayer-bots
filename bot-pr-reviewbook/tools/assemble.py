@@ -162,6 +162,9 @@ def text_list(value, where, problems):
 
 
 STEP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
+# Step ids share the page's id and comment-anchor space with these sections and generated prefixes.
+RESERVED_STEP_IDS = {"scope", "ledger", "review-result", "verification"}
+RESERVED_STEP_PREFIXES = ("verdict-", "group-", "diagram-", "block-", "code-", "cmt-", "review-map")
 MAX_ANCHOR = 300
 MAX_ITEM_KEY = 200
 
@@ -198,20 +201,71 @@ def declarations(lines, title):
             if not COMMENT_LINE.match(line) and any(p.match(line) for p in patterns)]
 
 
-def test_body(lines, i):
-    """The declaration line and the lines that belong to it: deeper-indented lines and a closing line."""
-    indent = len(lines[i]) - len(lines[i].lstrip())
-    j = i + 1
-    while j < len(lines):
-        line = lines[j]
-        if line.strip() and len(line) - len(line.lstrip()) <= indent:
-            if re.match(r"[)\]}]|end\b", line.strip()):
-                j += 1
+OPEN, CLOSE = "([{", ")]}"
+
+
+def scan(line, quote):
+    """One line's bracket depth change, the quote still open at its end, and its code without a trailing comment."""
+    depth, i, code_end = 0, 0, len(line)
+    while i < len(line):
+        ch = line[i]
+        if quote:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in "'\"`":
+            quote = ch
+        elif line.startswith("//", i) or (ch == "#" and not line.startswith("#[", i)):
+            code_end = i
             break
-        j += 1
-    while j > i + 1 and not lines[j - 1].strip():
+        elif ch in OPEN:
+            depth += 1
+        elif ch in CLOSE:
+            depth -= 1
+        i += 1
+    if quote in ("'", '"'):
+        quote = None  # only a backtick string continues onto the next line
+    return depth, quote, line[:code_end].rstrip()
+
+
+def test_span(lines, i):
+    """The lines of the test declared at 0-based line i: its decorators or attributes, its declaration and its body.
+
+    A declaration ending in ':' (Python) owns the deeper-indented lines after it. Any other declaration ends
+    where its brackets close. None when the end cannot be told, for example a Ruby `do ... end` block.
+    """
+    def indent(s):
+        return len(s) - len(s.lstrip())
+
+    base = indent(lines[i])
+    start, j = i, i - 1
+    while j >= 0:
+        s = lines[j].strip()
+        if not s:
+            break
+        if indent(lines[j]) == base and (s.startswith("@") or s.startswith("#[")):
+            start = j
+        elif not (indent(lines[j]) > base or (indent(lines[j]) == base and s[0] in CLOSE)):
+            break  # lines deeper than the declaration, or closing brackets, may belong to a multi-line decorator
         j -= 1
-    return lines[i:j]
+    depth, quote, seen = 0, None, False
+    for k in range(i, len(lines)):
+        change, quote, code = scan(lines[k], quote)
+        depth += change
+        seen = seen or any(c in OPEN for c in code)
+        if depth > 0 or quote:
+            continue
+        if code.endswith(":"):
+            end = k + 1
+            while end < len(lines) and (not lines[end].strip() or indent(lines[end]) > base):
+                end += 1
+            while end > k + 1 and not lines[end - 1].strip():
+                end -= 1
+            return lines[start:end]
+        return lines[start:k + 1] if seen and depth == 0 else None
+    return None
 
 
 # Where each kind of test case must and must not appear: (revision, which title, must be there).
@@ -265,7 +319,8 @@ def check_test(t, label, ctx):
         "head": (path, status != "removed", ctx["head"].get(path)),
         "base": (base_path, status != "added", ctx["base"].get(base_path)),
     }
-    found = {}
+    found, counts = {}, {}
+    wanted_sides = {side for side, _, wanted in TEST_PRESENCE[change] if wanted}
     if change != "relevant" and status is None:
         bad.append(f"a {change} test must be in a file this PR changes, and {path} is not")
     else:
@@ -277,37 +332,59 @@ def check_test(t, label, ctx):
                 if wanted:
                     bad.append(f"a {change} test must be in {where} at {rev}, and this PR "
                                f"{'adds' if side == 'base' else 'deletes'} that file")
+                counts[side] = 0
                 continue
             if source is None:
                 bad.append(f"{where} at {rev} is not in the snapshot; fetch it with tools/fetch_pr.py --source {where}")
                 continue
             lines = split_lines(source)
             decls = declarations(lines, name)
+            counts[side] = len(decls)
             if wanted and not decls:
                 bad.append(f"test {name!r} is not declared in {where} at {rev} ({DECLARATION_HELP})")
-            elif decls and not wanted:
-                bad.append(f"test {name!r} is {'already' if side == 'base' else 'still'} declared in {where} at {rev}, "
-                           f"so it is not {change}")
             elif decls:
                 found[side] = (lines, decls)
+        # A new test adds a declaration and a removed test takes one away. Comparing how often the title is
+        # declared at each revision keeps a same-titled test in another suite from hiding the change.
+        gone = {"new": "base", "removed": "head"}.get(change)
+        kept = {"base": "head", "head": "base"}.get(gone)
+        if gone and counts.get(gone, 0) > 0 and counts[gone] >= counts.get(kept, 0):
+            rev = "the head" if gone == "head" else "the base"
+            extra = (f" (declared {counts[kept]} times at the {kept} and {counts[gone]} at the {gone})"
+                     if max(counts.values()) > 1 else "")
+            bad.append(f"test {title!r} is {'already' if gone == 'base' else 'still'} declared in {files[gone][0]} "
+                       f"at {rev}, so it is not {change}{extra}")
     for key, side, which in (("line", "head", "title"), ("baseLine", "base", "oldTitle")):
         n, where = t.get(key), files[side][0]
-        if n is None or files[side][2] is None:
+        if side not in wanted_sides:
+            if n is not None:
+                bad.append(f"a {change} test has no {key}: it is not declared at the {side}")
             continue
         if side not in found:
-            continue  # the missing declaration is already reported
+            continue  # a missing declaration or file is already reported
         lines, decls = found[side]
+        if n is None:
+            if len(decls) > 1:
+                bad.append(f"test {titles[which]!r} is declared {len(decls)} times in {where} at the {side} "
+                           f"(lines {', '.join(str(d + 1) for d in decls)}); give {key} to say which")
+            continue
         if n - 1 not in decls:
             bad.append(f"{key} {n} of {where} is not where {titles[which]!r} is declared "
                        f"(line {', '.join(str(d + 1) for d in decls)})")
         else:
             found[side] = (lines, [n - 1])
+    same = None
     if not bad and change in ("changed", "relevant") and "head" in found and "base" in found:
-        same = test_body(found["head"][0], found["head"][1][0]) == test_body(found["base"][0], found["base"][1][0])
-        if change == "relevant" and not same:
+        spans = [test_span(found[s][0], found[s][1][0]) for s in ("head", "base")]
+        if None in spans:
+            ctx.setdefault("warnings", []).append(
+                f"{label}: cannot tell where {title!r} ends in {path}, so whether this PR edits it was not checked")
+        else:
+            same = spans[0] == spans[1]
+        if same is False and change == "relevant":
             bad.append(f"test {title!r} differs between the base and the head, so this PR edits it: "
                        "list it as changed, not relevant")
-        if change == "changed" and same:
+        if same is True and change == "changed":
             bad.append(f"test {title!r} is the same at the base and the head, so it is not changed; "
                        "list it as relevant if it checks the changed behaviour")
     if bad:
@@ -502,20 +579,24 @@ def assemble(snapshot, authored, thread_id=None):
     if len(step_ids) != len(set(step_ids)) or not all(isinstance(x, str) and STEP_ID.fullmatch(x) for x in step_ids):
         problems.append("step ids must be unique, 1 to 80 characters of letters, digits, '-', '_' or '.', "
                         "starting with a letter or digit")
+    for x in step_ids:
+        if isinstance(x, str) and (x in RESERVED_STEP_IDS or x.startswith(RESERVED_STEP_PREFIXES)):
+            problems.append(f"step id {x!r} is reserved: the page uses {sorted(RESERVED_STEP_IDS)} and ids starting "
+                            f"with {', '.join(RESERVED_STEP_PREFIXES)}")
     verdict_ctx = {"head": head_src, "status": {f.get("filename"): f.get("status") for f in snapshot.get("files", [])}}
 
     # Labels: A, B, ... for groups; A.1, A.2 within each group; 1, 2 without groups.
     out_groups = []
     for gi, g in enumerate(groups):
         for key in ("id", "title", "why"):
-            if not str(g.get(key, "")).strip():
-                problems.append(f"group {g.get('id')!r} needs a non-empty {key}")
+            if not as_text(g.get(key)):
+                problems.append(f"group {g.get('id')!r} needs {key} as text")
         out_groups.append({
             "id": g.get("id"),
-            "label": g.get("label") or letters(gi),
-            "title": g.get("title", ""),
-            "why": g.get("why", ""),
-            "uses": g.get("uses", []),
+            "label": as_text(g.get("label")) or letters(gi),
+            "title": as_text(g.get("title")),
+            "why": as_text(g.get("why")),
+            "uses": text_list(g.get("uses"), f"group {g.get('id')!r} uses", problems),
             "diagrams": g.get("diagrams", []),
         })
     glabel = {g["id"]: g["label"] for g in out_groups}
@@ -535,19 +616,20 @@ def assemble(snapshot, authored, thread_id=None):
             loose += 1
             label = str(loose)
         for key in ("title", "why"):
-            if not str(s.get(key, "")).strip():
-                problems.append(f"step {s.get('id')!r} needs a non-empty {key}")
+            if not as_text(s.get(key)):
+                problems.append(f"step {s.get('id')!r} needs {key} as text")
+        serves = text_list(s.get("serves"), f"step {s.get('id')!r} serves", problems)
         for key in ("checked", "result", "limits", "finding"):
             if key in s:
                 problems.append(f"step {s.get('id')!r}: {key} is not read; give the step a verdict instead")
         verdict = check_verdict(s.get("verdict"), f"step {s.get('id')!r}", verdict_ctx, problems)
-        for target in s.get("serves", []):
+        for target in serves:
             if target not in step_ids:
                 problems.append(f"step {s.get('id')!r} serves unknown step {target!r}")
         item = {
             "id": s.get("id"), "label": label, "group": gid,
-            "title": s.get("title", ""), "why": s.get("why", ""),
-            "serves": s.get("serves", []), "verdict": verdict,
+            "title": as_text(s.get("title")), "why": as_text(s.get("why")),
+            "serves": serves, "verdict": verdict,
             "diagrams": s.get("diagrams", []), "blocks": [],
         }
         out_steps.append(item)
@@ -568,7 +650,16 @@ def assemble(snapshot, authored, thread_id=None):
     generated = authored.get("generated") or []
     non_text = authored.get("nonText") or []
     kinds = authored.get("kinds") or {}
-    explanations = {(x.get("step"), x.get("file")): x for x in authored.get("explanations") or []}
+    explanations = {}
+    for x in authored.get("explanations") or []:
+        if not isinstance(x, dict):
+            problems.append("each explanation must be an object")
+            continue
+        key = (x.get("step"), x.get("file"))
+        if key in explanations:
+            problems.append(f"more than one explanation for {key[1]} in step {key[0]}; combine them into one")
+            continue
+        explanations[key] = x
     used_explanations = set()
     for (step_id, path), x in explanations.items():
         if "explanation" in x or "notes" in x:
@@ -621,6 +712,10 @@ def assemble(snapshot, authored, thread_id=None):
             if not str(nt.get("summary", "")).strip():
                 problems.append(f"{path}: nonText entry needs a summary")
             serial += 1
+            if (nt["step"], path) in explanations:
+                used_explanations.add((nt["step"], path))
+                problems.append(f"explanation for {path} in step {nt['step']}: {path} has no text diff, so it has no "
+                                "code to explain; describe it in its nonText summary")
             info = {k: nt.get(k) for k in ("kind", "summary", "reviewed", "evidence")}
             info["base"] = (snapshot.get("binary") or {}).get(path, {}).get("base")
             info["head"] = (snapshot.get("binary") or {}).get(path, {}).get("head")
@@ -761,9 +856,8 @@ def assemble(snapshot, authored, thread_id=None):
                              "keys": [("R" + str(r["new"])) if r["kind"] == "add" else ("L" + str(r["old"])) for r in owned]})
 
     for key in explanations:
-        if key not in used_explanations and not any(b["file"] == key[1] and by_id.get(key[0]) is not None for b in []):
-            if key[0] not in by_id or not any(b["file"] == key[1] for b in by_id[key[0]]["blocks"]):
-                problems.append(f"explanation for {key[1]} in step {key[0]} matches no block")
+        if key not in used_explanations:
+            problems.append(f"explanation for {key[1]} in step {key[0]} matches no block")
 
     listed_paths = {f["filename"] for f in listed}
     ledger_paths = {f["path"] for f in ledger}
@@ -854,6 +948,8 @@ def assemble(snapshot, authored, thread_id=None):
         elif not (len(ran) >= 7 and head.startswith(ran)):
             problems.append(f"verification.revision {ran} is not this PR's head {head}; "
                             "rerun the tests at the head or set the results to null")
+
+    warn.extend(test_ctx.get("warnings", []))
 
     result = authored.get("result") or {}
     if not isinstance(result, dict):

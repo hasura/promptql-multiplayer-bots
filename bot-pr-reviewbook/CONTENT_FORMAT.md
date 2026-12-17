@@ -68,7 +68,7 @@ Labels are A, B, C… in order unless `label` is given. `uses` lists groups this
 }
 ```
 
-`id`, `title`, `why` and `verdict` are required. An `id` is 1 to 80 letters, digits, `-`, `_` or `.`, starting with a letter or digit. `label` overrides the automatic label. Labels are `A.1`, `A.2`… within a group, or `1`, `2`… without groups.
+`id`, `title`, `why` and `verdict` are required. An `id` is 1 to 80 letters, digits, `-`, `_` or `.`, starting with a letter or digit. `scope`, `ledger`, `review-result` and `verification`, and ids starting with `verdict-`, `group-`, `diagram-`, `block-`, `code-`, `cmt-` or `review-map`, are reserved for the page. `title` and `why` are text. `label` overrides the automatic label. Labels are `A.1`, `A.2`… within a group, or `1`, `2`… without groups.
 
 The verdict closes the step:
 
@@ -123,7 +123,7 @@ One per step and file that the step owns. `BUILD_GUIDE.md` says how to write eac
 
 | Field | Required | Meaning |
 |---|---|---|
-| `summary` | yes | One sentence, shown in bold. Generated files may omit it. |
+| `summary` | yes | One sentence, shown in bold. Generated files may omit it; their `points` are still shown. |
 | `points` | no | Numbered list under the summary. |
 | `items` | no | Notes on named pieces of code, each shown under its last line. |
 
@@ -149,7 +149,7 @@ Test case fields:
 | `change` | yes | `new`, `changed`, `removed` or `relevant`. |
 | `test` | yes | The exact title, as declared in the test file (see below). |
 | `file` | yes | The test file, by its path at the head. For `new`, `changed` and `removed` it must be a file this PR changes. A `relevant` test in a file the PR does not change must be fetched with `tools/fetch_pr.py --source PATH`. |
-| `line`, `baseLine` | no | The line that declares the test at the head and at the base (`oldTitle` for `baseLine`). |
+| `line`, `baseLine` | no | The line that declares the test at the head and at the base (`oldTitle` for `baseLine`). Required at a revision where the title is declared more than once. A `new` test has no `baseLine` and a `removed` test has no `line`. |
 | `scenario`, `output` | yes | Setup and call; what the test expects. For `removed`, what it used to check. |
 | `before` | for `changed` | `{"scenario": "...", "output": "..."}` before the PR. |
 | `whatChanged` | for `changed` | One sentence. |
@@ -169,9 +169,11 @@ Each kind of test must match both revisions. A renamed test file is read under i
 | `removed` | `test` is absent | `test` is present |
 | `relevant` | `test` is present | `test` is present |
 
-For `changed` and `relevant`, the test's declaration and body (its deeper-indented lines) are also compared. A `changed` test must differ between the revisions; a `relevant` test must be identical.
+A `new` test must be declared more often at the head than at the base, and a `removed` test more often at the base, so a test with the same title in another suite does not hide the change.
 
-Every block needs a summary except generated files, which show their verification instead. A file that is only renamed needs one too. Every removed line in code, test and configuration files, other than blank lines, comments, imports and closing brackets, must fall inside a `removed` item or a `changed` item's `oldStart`–`oldEnd`. The fields `explanation` and `notes` are refused; use `summary`, `points` and `items`.
+For `changed` and `relevant`, the whole test is also compared: its decorators or attributes, its declaration, and its body (the deeper-indented lines after a declaration ending in `:`, or everything up to where its brackets close). A `changed` test must differ between the revisions; a `relevant` test must be identical. When the end of a test cannot be told, such as a Ruby `do ... end` block, the assembler warns that the comparison was not made.
+
+Every block needs a summary except generated files, which show their verification instead. A file that is only renamed needs one too. Every removed line in code, test and configuration files, other than blank lines, comments, imports and closing brackets, must fall inside a `removed` item or a `changed` item's `oldStart`–`oldEnd`. The fields `explanation` and `notes` are refused; use `summary`, `points` and `items`. There is at most one explanation per step and file, and every explanation must match a text block: a change without a text diff is described in its `nonText` entry instead.
 
 ## generated
 

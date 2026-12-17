@@ -1869,7 +1869,7 @@ section,
 .item-ba,
 .test-ba {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   margin-top: 10px;
   max-width: 980px;
@@ -1965,7 +1965,7 @@ section,
 }
 .test-row {
   display: grid;
-  grid-template-columns: 118px 1fr;
+  grid-template-columns: 118px minmax(0, 1fr);
   gap: 10px;
   align-items: baseline;
 }
@@ -2211,4 +2211,12 @@ section,
 }
 .step-code .diff-block + .diff-block {
   margin-top: 12px;
+}
+
+.block-explanation,
+.item-note,
+.test-row,
+.verdict {
+  overflow-wrap: anywhere;
+  min-width: 0;
 }

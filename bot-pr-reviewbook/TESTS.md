@@ -29,13 +29,13 @@ python3 tools/assemble.py --snapshot sample/snapshot.json --authored sample/auth
 15. Checks test cases: scenario and output present, the title found in the file at the right revision, new, changed and removed tests in changed files, `before` and `whatChanged` for changed tests, `why` for relevant ones, and results limited to pass, fail or null.
 16. Passes summaries, points, items and test reports through to the page in content format 2.
 17. Checks types: text fields must be text, line numbers must be whole numbers, and lists must be lists.
-18. Checks each test against both revisions: a test counts only where it is declared, not in a comment or a longer title; a new test is absent at the base; a removed test is absent at the head; a renamed test file is read under its old path; `line` and `baseLine` point at the declaration; an edited test cannot be listed as relevant, nor an untouched one as changed; and a cited file missing from the snapshot is reported with the `--source` fix.
+18. Checks each test against both revisions: a test counts only where it is declared, not in a comment or a longer title; a new test is absent at the base; a removed test is absent at the head; a renamed test file is read under its old path; `line` and `baseLine` point at the declaration; an edited test cannot be listed as relevant, nor an untouched one as changed, including edits in a bracketed body or a decorator; a test whose end cannot be told is warned about, not passed as unchanged; a title repeated in another suite neither hides a new or removed test nor is matched without a line number; `baseLine` on a new test and `line` on a removed test are refused; and a cited file missing from the snapshot is reported with the `--source` fix.
 19. Requires a `tests` list for tested kinds, ranges inside the file, and paired `oldStart` and `oldEnd`, and refuses an old range in an added file.
 20. Accepts results only with a recorded log and `verification.revision` matching the head, and checks the shape of `verification` and `result.evidence`.
 21. Requires each step's verdict: `changes` lists at least one change, `approved` lists none, a change's file exists at the head and its line within it, and `checked`, `result`, `limits` and `finding` are refused.
 22. Gives blocks and items anchors built from step, path, side and name, so they do not move when blocks are reordered, keeps them to a bounded length, and refuses two items with the same name and side in one block.
-23. Requires simple step ids, and a summary for a file that is only renamed.
-24. Encodes file paths in GitHub links.
+23. Requires simple step ids that do not take a page anchor, text step titles and reasons, a summary for a file that is only renamed, at most one explanation per step and file, and no explanation for a change without a text diff.
+24. Encodes file paths with spaces, `#` and `%` in GitHub links.
 25. `app/reviewbook_actions.py` keeps each reviewed mark's full key and revision, gives marks from an earlier interface the old state's head, and refuses an overlong key rather than cutting it.
 
 ## Manual

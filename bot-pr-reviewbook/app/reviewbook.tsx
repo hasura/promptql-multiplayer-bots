@@ -825,15 +825,17 @@ function Diff({ block, startCollapsed = false }: { block: Block; startCollapsed?
           </div>
         ) : (
           <>
-            {block.summary && (
+            {(block.summary || block.points.length > 0) && (
               <div
                 className={'block-explanation' + (api.viewed['file:' + block.anchor] ? ' is-reviewed' : '')}
                 id={'file-' + block.anchor}
               >
                 <span className="kicker">What this file does</span>
-                <p className="block-summary">
-                  <Inline text={block.summary} />
-                </p>
+                {block.summary && (
+                  <p className="block-summary">
+                    <Inline text={block.summary} />
+                  </p>
+                )}
                 {block.points.length > 0 && (
                   <ol className="block-points">
                     {block.points.map((p, i) => (

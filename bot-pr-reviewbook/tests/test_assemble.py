@@ -324,7 +324,7 @@ class AssembleTest(unittest.TestCase):
         authored = copy.deepcopy(self.authored)
         authored["steps"][0]["why"] = ""
         _, _, problems = self.run_assemble(authored=authored)
-        self.assertProblem(problems, "needs a non-empty why")
+        self.assertProblem(problems, "needs why as text")
 
     def test_step_needs_a_verdict(self):
         authored = copy.deepcopy(self.authored)
@@ -550,10 +550,82 @@ class AssembleTest(unittest.TestCase):
         self.assertProblem(problems, "src/util2.py in step reject: needs a summary")
 
     def test_github_links_encode_paths(self):
-        snapshot = copy.deepcopy(self.snapshot)
+        weird = "src/my file #1 100%.py"
+        snapshot = json.loads(json.dumps(self.snapshot).replace('"src/errors.py"', json.dumps(weird)))
+        authored = json.loads(json.dumps(self.authored).replace('"src/errors.py"', json.dumps(weird)))
+        content, _, problems = self.run_assemble(snapshot=snapshot, authored=authored)
+        self.assertEqual(problems, [])
+        url = next(f["url"] for f in content["files"] if f["path"] == weird)
+        self.assertEqual(url, "https://github.com/acme/notes-service/blob/" + content["meta"]["head"]
+                         + "/src/my%20file%20%231%20100%25.py")
+
+    # ------------------------------------------------------------------ review cycle 3
+    def test_edits_inside_a_bracketed_test_body_count(self):
+        base = "it('adds', () => {\nexpect(f()).toBe(1)\n})\n"
+        head = "it('adds', () => {\nexpect(f()).toBe(2)\n})\n"
+        ctx = self.ctx({"t.py": head}, {"t.py": base})
+        problems, _ = assemble.check_test(self.case("relevant", test="adds"), "t", ctx)
+        self.assertProblem(problems, "so this PR edits it")
+        self.assertEqual(assemble.check_test(self.case("changed", test="adds"), "t", ctx)[0], [])
+
+    def test_decorator_edits_count(self):
+        base = "@pytest.mark.parametrize('n', [1, 2])\ndef test_a(n):\n    assert f(n)\n"
+        head = "@pytest.mark.parametrize('n', [1, 3])\ndef test_a(n):\n    assert f(n)\n"
+        ctx = self.ctx({"t.py": head}, {"t.py": base})
+        problems, _ = assemble.check_test(self.case("relevant"), "t", ctx)
+        self.assertProblem(problems, "so this PR edits it")
+
+    def test_unclear_test_end_is_a_warning_not_proof(self):
+        src = "it 'adds' do\n  expect(f).to eq(1)\nend\n"
+        ctx = self.ctx({"t.py": src}, {"t.py": src})
+        problems, _ = assemble.check_test(self.case("changed", test="adds"), "t", ctx)
+        self.assertEqual(problems, [])
+        self.assertTrue(any("cannot tell where 'adds' ends" in w for w in ctx["warnings"]))
+
+    def test_repeated_titles_in_separate_suites(self):
+        one = "describe('a', () => {\n  it('returns null', () => {\n    expect(a()).toBe(null)\n  })\n})\n"
+        two = one + "describe('b', () => {\n  it('returns null', () => {\n    expect(b()).toBe(null)\n  })\n})\n"
+        new = self.case("new", test="returns null", line=7)
+        self.assertEqual(assemble.check_test(new, "t", self.ctx({"t.py": two}, {"t.py": one}))[0], [])
+        problems, _ = assemble.check_test(self.case("new", test="returns null", line=2), "t",
+                                          self.ctx({"t.py": one}, {"t.py": one}))
+        self.assertProblem(problems, "is already declared in t.py at the base, so it is not new")
+        problems, _ = assemble.check_test(self.case("relevant", test="returns null"), "t",
+                                          self.ctx({"t.py": two}, {"t.py": two}))
+        self.assertProblem(problems, "is declared 2 times in t.py at the head (lines 2, 7); give line to say which")
+
+    def test_line_fields_only_where_the_test_exists(self):
+        head = "def test_a():\n    assert f() == 1\n"
+        problems, _ = assemble.check_test(self.case("new", baseLine=9999), "t", self.ctx({"t.py": head}, {"t.py": ""}))
+        self.assertProblem(problems, "a new test has no baseLine")
+        problems, _ = assemble.check_test(self.case("removed", line=9999, result=None), "t",
+                                          self.ctx({"t.py": ""}, {"t.py": head}))
+        self.assertProblem(problems, "a removed test has no line")
+
+    def test_step_ids_cannot_take_page_anchors(self):
+        for bad in ("verdict-reject", "scope", "group-a"):
+            authored = json.loads(json.dumps(self.authored).replace('"setting"', json.dumps(bad)))
+            _, _, problems = self.run_assemble(authored=authored)
+            self.assertProblem(problems, f"step id {bad!r} is reserved")
+
+    def test_explanations_are_never_silently_dropped(self):
         authored = copy.deepcopy(self.authored)
-        content, _, _ = self.run_assemble(snapshot=snapshot, authored=authored)
-        self.assertTrue(all("#" not in f["url"].split("/blob/")[1] for f in content["files"]))
+        authored["explanations"].append(copy.deepcopy(self.explanation(authored, "reject", "src/upload.py")))
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "more than one explanation for src/upload.py in step reject")
+        authored = copy.deepcopy(self.authored)
+        authored["explanations"].append({"step": "docs", "file": "docs/images/upload-limit.png", "summary": "A picture."})
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "has no text diff, so it has no code to explain")
+
+    def test_step_prose_must_be_text(self):
+        for value in ({"text": "x"}, None):
+            authored = copy.deepcopy(self.authored)
+            authored["steps"][0]["why"] = value
+            authored["steps"][0]["title"] = value
+            _, _, problems = self.run_assemble(authored=authored)
+            self.assertProblem(problems, "needs why as text")
+            self.assertProblem(problems, "needs title as text")
 
 
 class ActionsStateTest(unittest.TestCase):
