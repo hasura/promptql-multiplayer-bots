@@ -1,6 +1,6 @@
 # PR Reviewbook
 
-Turn any GitHub pull request into a reviewbook: an interactive page that walks through every change in a sensible order, explains why each one exists before showing its code, and states what was tested and what was not. Reviewers comment on any code line or diagram box and send their comments back to the bot as one review round.
+Turn any GitHub pull request into a reviewbook: an interactive page that walks through every change in a sensible order, explains why each one exists before showing its code, and ends each step with a verdict: approved, or the changes requested. Reviewers comment on any code line, explanation or verdict and send their comments back to the bot as one review round.
 
 Start through [PROMPT.md](PROMPT.md) with a pull request link. [BOT.md](BOT.md) holds the instructions the bot follows.
 
@@ -10,12 +10,12 @@ The screenshot shows the bundled sample, `acme/notes-service#42`, a fictional pu
 
 ## 1. What you get
 
-1. **Purpose first.** What the PR should and should not do, questions its description already answers, and points for the reviewer to decide.
-2. **Changes in understanding order.** Steps, optionally grouped. Each opens with the problem it solves, links to the steps it builds on or serves, shows the exact diff with line notes, and ends with what was tested, the result and its limits.
-3. **Diagrams where they help.** Boxes mark new, changed, removed or unchanged parts and link to the steps that implement them.
-4. **Comments everywhere.** A + on every code line (diff or complete file, original or PR version), every diagram box and arrow, every step and finding. Comments keep the exact file, line, code and revision. Send posts the open ones to the bot's chat; nothing goes to GitHub.
+1. **Purpose first.** What the PR should and should not do, and questions its description already answers.
+2. **Changes in understanding order.** Steps, optionally grouped. Each opens with the problem it solves, links to the steps it builds on or serves, shows the exact diff, and ends with a verdict: approved, or changes requested as a numbered list, each linked to its file and line with a suggested GitHub comment.
+3. **Every file and function explained.** Each file opens with a bold one-line summary and numbered points on what changed. Each new, changed or removed function, type or setting gets a note where its code starts: what it does, how it behaved before and how it behaves now, or why it was removed. Function notes carry a collapsed test report listing new, changed, removed and relevant existing tests, each with its scenario, expected output and recorded result. The file's title bar stays visible while you scroll its code, and its arrow collapses or expands the file. Test, documentation and generated files start collapsed.
+4. **Comments everywhere.** A + on every code line (diff or complete file, original or PR version), every step, verdict, file explanation and function note. Comments keep the exact file, line, code and revision. Send posts the open ones to the bot's chat; nothing goes to GitHub.
 5. **Nothing left out.** A file ledger reconciled with GitHub. Every added and removed line belongs to one step, and every line number is checked against the real files. Generated files stay in the review, labelled with how the bot verified them. Changes with no text diff are listed and flagged if they could not be inspected.
-6. **Reviewer state.** Mark steps reviewed, switch light and dark themes, and keep both across visits. Marks made on an earlier revision are flagged.
+6. **Reviewer state.** Mark steps, file explanations and function notes reviewed. Mark a file reviewed at its end, which collapses it and labels it reviewed; when a file appears in several steps, each step's part is marked separately. Switch light and dark themes, and keep both across visits. Marks made on an earlier revision are flagged.
 
 The page is a static artifact built with PromptQL's `ui-build`, so it needs no VM to view. Building it uses a VM for the scripts.
 
@@ -66,7 +66,7 @@ Follow [BUILD_GUIDE.md](BUILD_GUIDE.md) and [CONTENT_FORMAT.md](CONTENT_FORMAT.m
 python3 /workspace/reviewbook-kit/bot-pr-reviewbook/tools/assemble.py --snapshot snapshot.json --authored authored.json --out content.json --report coverage.json
 ```
 
-It prints every problem and exits non-zero while any changed line is unassigned or assigned twice, any line number or text differs from GitHub, a file is missing, an explanation is absent, a removed line of code, test or configuration has no note saying why, generated output is marked verified without evidence, or a diagram points at nothing. Fix `authored.json` and rerun. When it passes, store the content on this bot:
+It prints every problem and exits non-zero while any changed line is unassigned or assigned twice, any line number or text differs from GitHub, a file is missing, a summary is absent, an item or test case is incomplete or points at lines or tests that do not exist, a removed line of code, test or configuration is not explained by an item, generated output is marked verified without evidence, or a removed field such as `diagrams` or `reviewerNotes` is present. Fix `authored.json` and rerun. When it passes, store the content on this bot:
 
 ```sh
 python3 /workspace/reviewbook-kit/bot-pr-reviewbook/tools/assemble.py --snapshot snapshot.json --authored authored.json --out content.json --upload
@@ -80,9 +80,11 @@ The interface is built in the bot's program runtime, not on the VM. Read each of
 
 To refresh the content later, rerun 3.5; the page picks up the new content without rebuilding.
 
+The page and the content must use the same content format. A reviewbook built with an earlier version of this kit uses format 1: move its `authored.json` to the fields in [CONTENT_FORMAT.md](CONTENT_FORMAT.md) (file `summary`, `points` and `items`, and a step `verdict`; remove `diagrams` and `reviewerNotes`), rerun 3.5, and rebuild the interface with 3.6. Reviewed marks carry over and show as made on an earlier version; comments are kept.
+
 ### 3.7 Check and hand over
 
-Open the reviewbook and check it (see [TESTS.md](TESTS.md)). Then hand it over with a short summary of the findings.
+Open the reviewbook and check it (see [TESTS.md](TESTS.md)). Then hand it over with a short summary of the verdicts.
 
 ## 4. When comments arrive
 
@@ -94,7 +96,7 @@ If the pull request gets new commits, fetch again and refresh the review. Commen
 
 - [BOT.md](BOT.md): the instructions the bot follows.
 - [PROMPT.md](PROMPT.md): the starting prompt.
-- [BUILD_GUIDE.md](BUILD_GUIDE.md): how to review: why-first explanations, structure, coverage, generated changes, evidence.
+- [BUILD_GUIDE.md](BUILD_GUIDE.md): how to review: why-first explanations, how to explain files, functions and tests, structure, verdicts, coverage, generated changes, evidence.
 - [CONTENT_FORMAT.md](CONTENT_FORMAT.md): the `authored.json` format and the artifacts.
 - [tools/fetch_pr.py](tools/fetch_pr.py): fetches the pull request, its files and diffs.
 - [tools/assemble.py](tools/assemble.py): checks coverage and builds the content.

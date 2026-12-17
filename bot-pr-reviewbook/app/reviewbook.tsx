@@ -2,25 +2,49 @@ import { createContext, useContext, useState, useEffect, useMemo, useRef } from 
 import type { MouseEvent, FocusEvent, ReactElement } from 'react'
 import './App.css'
 import { usePromptQlArtifact, usePromptQlExecuteProgram } from './promptQlHostHooks'
-
 const CONTENT = 'reviewbook_content'
 const STATE = 'reviewbook_state'
 const COMMENTS = 'reviewbook_comments'
 const ACTIONS = 'reviewbook_actions.py'
-
 interface DiffRow {
   kind: string
   old?: number | null
   new?: number | null
   text: string
 }
-interface CodeNote {
+interface Item {
   side: 'old' | 'new'
   start: number
   end: number
-  after: number
-  title: string
+  at: number
+  kind: string
+  name: string
+  key: string
+  status: 'new' | 'changed' | 'removed'
   text: string
+  before?: string
+  now?: string
+  oldStart?: number
+  oldEnd?: number
+  whyRemoved?: string
+  tests?: TestCase[]
+  testsHidden?: number
+}
+interface TestCase {
+  test: string
+  file: string
+  baseFile?: string
+  line?: number | null
+  direct?: boolean
+  scenario: string
+  output: string
+  result?: string | null
+  change: 'new' | 'changed' | 'removed' | 'relevant'
+  before?: { scenario: string; output: string }
+  whatChanged?: string
+  why?: string
+  oldTitle?: string | null
+  baseLine?: number | null
 }
 interface Generated {
   status: string
@@ -39,6 +63,7 @@ interface NonText {
 }
 interface Block {
   id: string
+  anchor: string
   file: string
   previous?: string | null
   status: string
@@ -50,42 +75,23 @@ interface Block {
   url: string
   contextStart: number
   contextEnd: number
-  explanation: string
-  notes: CodeNote[]
+  summary: string
+  points: string[]
+  items: Item[]
   generated?: Generated | null
   nonText?: NonText | null
 }
-interface Finding {
-  kind: string
+interface Change {
   title: string
   body: string
   draft?: string
   file?: string
   line?: number
 }
-interface DNode {
-  id: string
-  label: string
-  detail?: string
-  file?: string
-  step?: string
-  status?: string
-  col: number
-  row: number
-}
-interface DEdge {
-  id: string
-  from: string
-  to: string
-  label?: string
-  status?: string
-}
-interface Diagram {
-  id: string
-  title: string
-  caption?: string
-  nodes: DNode[]
-  edges: DEdge[]
+interface Verdict {
+  status: 'approved' | 'changes'
+  summary: string
+  changes: Change[]
 }
 interface Step {
   id: string
@@ -93,12 +99,8 @@ interface Step {
   group?: string | null
   title: string
   why: string
-  checked: string
-  result: string
-  limits: string
   serves: string[]
-  finding?: Finding | null
-  diagrams: Diagram[]
+  verdict: Verdict
   blocks: Block[]
 }
 interface Group {
@@ -107,7 +109,6 @@ interface Group {
   title: string
   why: string
   uses: string[]
-  diagrams: Diagram[]
 }
 interface FileItem {
   path: string
@@ -142,8 +143,6 @@ interface Purpose {
   shouldNot: string[]
   quote: string
   answered: { q: string; a: string }[]
-  reviewerNotes: string[]
-  diagrams: Diagram[]
   description: string
 }
 interface Coverage {
@@ -166,7 +165,7 @@ interface Content {
   sourceBase: Record<string, string>
   coverage: Coverage
   result: { headline: string; body: string[]; evidence: { value: string; label: string }[]; limits: string }
-  verification: { summary: string[]; logs: { title: string; text: string }[] }
+  verification: { revision?: string; summary: string[]; logs: { title: string; text: string }[] }
 }
 interface LineContext {
   file: string
@@ -186,13 +185,14 @@ interface Comment {
   resolved?: boolean
   sent?: boolean
   context?: LineContext
+  /** The PR head when the comment was written. Line comments keep it in context.head. */
+  head?: string
 }
 interface State {
   theme: string
-  viewed: Record<string, boolean>
-  head?: string
+  /** Each reviewed mark, with the head revision it was made on. */
+  viewed: Record<string, string>
 }
-
 const DataCtx = createContext<Content | null>(null)
 function useData() {
   const d = useContext(DataCtx)
@@ -203,8 +203,48 @@ const Ctx = createContext<{
   comments: Comment[]
   busy: boolean
   op: (kind: string, c: Comment | string) => Promise<boolean>
-}>({ comments: [], busy: false, op: async () => false })
-
+  viewed: Record<string, boolean>
+  stale: Record<string, boolean>
+  saving: boolean
+  toggleViewed: (id: string) => void
+}>({
+  comments: [],
+  busy: false,
+  op: async () => false,
+  viewed: {},
+  stale: {},
+  saving: false,
+  toggleViewed: () => {},
+})
+function blobUrl(repo: string, rev: string, path: string, line?: number | null) {
+  const encoded = path.split('/').map(encodeURIComponent).join('/')
+  return 'https://github.com/' + repo + '/blob/' + rev + '/' + encoded + (line ? '#L' + line : '')
+}
+function BoxActions({ anchor, label, reviewId }: { anchor: string; label: string; reviewId: string }) {
+  const r = useContext(Ctx)
+  const done = !!r.viewed[reviewId]
+  return (
+    <div className="box-actions">
+      <button
+        type="button"
+        className={'box-reviewed ' + (done ? 'is-on' : '')}
+        disabled={r.saving}
+        aria-pressed={done}
+        title={
+          done
+            ? 'Click to undo'
+            : r.stale[reviewId]
+              ? 'Reviewed on an earlier version of this PR'
+              : 'Mark this explanation as reviewed'
+        }
+        onClick={() => r.toggleViewed(reviewId)}
+      >
+        {done ? '✓ Reviewed' : r.stale[reviewId] ? 'Mark reviewed again' : 'Mark reviewed'}
+      </button>
+      <Thread anchor={anchor} label={label} />
+    </div>
+  )
+}
 const GENERATED_LABEL: Record<string, string> = {
   verified: 'Generated · verified by bot',
   partly: 'Generated · partly verified',
@@ -225,7 +265,6 @@ const FILE_STATUS: Record<string, string> = {
   changed: 'Changed',
   unchanged: 'Unchanged',
 }
-
 function Thread({
   anchor,
   label,
@@ -251,7 +290,9 @@ function Thread({
           <small>
             {c.sent ? 'Sent to bot · ' : ''}
             {c.resolved ? 'Resolved · ' : ''}
-            {c.context && c.context.head !== d.meta.head ? 'Made on an earlier version · ' : ''}
+            {(c.context?.head ?? c.head) && (c.context?.head ?? c.head) !== d.meta.head
+              ? 'Made on an earlier version · '
+              : ''}
             {new Date(c.ts).toLocaleString()}
           </small>
           <p>{c.text}</p>
@@ -286,6 +327,7 @@ function Thread({
                     text: text.trim(),
                     ts: new Date().toISOString(),
                     context,
+                    head: d.meta.head,
                   })
                 ) {
                   setText('')
@@ -420,29 +462,301 @@ function GeneratedPanel({ g }: { g: Generated }) {
     </div>
   )
 }
-function Diff({ block }: { block: Block }) {
+function Inline({ text }: { text: string }) {
+  const parts = text.split('`')
+  return <>{parts.map((p, i) => (i % 2 === 1 ? <code key={i}>{p}</code> : <span key={i}>{p}</span>))}</>
+}
+const KIND_LABEL: Record<string, string> = {
+  function: 'Function',
+  method: 'Method',
+  component: 'Component',
+  hook: 'Hook',
+  class: 'Class',
+  constant: 'Constant',
+  variable: 'Variable',
+  type: 'Type',
+  test: 'Test',
+  sql: 'SQL',
+  graphql: 'GraphQL operation',
+  other: 'Definition',
+}
+const TEST_GROUPS: { key: string; label: string; hint: string }[] = [
+  { key: 'changed', label: 'Changed tests', hint: 'Tests this PR edits, shown before and after the change.' },
+  { key: 'removed', label: 'Removed tests', hint: 'Tests this PR deletes, with what they used to check.' },
+  { key: 'new', label: 'New tests', hint: 'Tests this PR adds.' },
+  {
+    key: 'relevant',
+    label: 'Relevant existing tests',
+    hint: 'Tests this PR does not touch that still check behaviour the PR changes.',
+  },
+]
+function TestLink({
+  t,
+  rev,
+  line,
+  title,
+}: {
+  t: TestCase
+  rev: string
+  line?: number | null
+  title: string
+}) {
   const d = useData()
+  const path = rev === d.meta.base ? (t.baseFile ?? t.file) : t.file
+  return (
+    <a target="_blank" rel="noreferrer" title={title} href={blobUrl(d.meta.repo, rev, path, line)}>
+      <code>
+        {path.split('/').pop()}
+        {line ? ':' + line : ''}
+      </code>{' '}
+      ↗
+    </a>
+  )
+}
+function TestCaseView({ t }: { t: TestCase }) {
+  const d = useData()
+  const ch = t.change
+  const rows = (sc: string, out: string, outLabel = 'Function output') => (
+    <>
+      <div className="test-row">
+        <span className="test-label">Scenario</span>
+        <p>
+          <Inline text={sc} />
+        </p>
+      </div>
+      <div className="test-row">
+        <span className="test-label">{outLabel}</span>
+        <p>
+          <Inline text={out} />
+        </p>
+      </div>
+    </>
+  )
+  return (
+    <li className={'test-case test-' + ch}>
+      <div className="test-meta">
+        <span className={'test-badge ch-' + ch}>
+          {ch === 'relevant' ? 'Existing' : ch[0].toUpperCase() + ch.slice(1)}
+        </span>
+        {ch !== 'removed' && t.result === 'pass' && <span className="test-badge pass">Passed</span>}
+        {ch !== 'removed' && t.result === 'fail' && <span className="test-badge fail">Failed</span>}
+        {ch !== 'removed' && !t.result && <span className="test-badge none">No recorded result</span>}
+        {t.direct === false && (
+          <span className="test-badge indirect" title="The test calls another function that uses this one">
+            Indirect
+          </span>
+        )}
+        <span className="test-title">“{t.test}”</span>
+        {ch === 'removed' ? (
+          <TestLink t={t} rev={d.meta.base} line={t.baseLine} title="Test as it was before this PR" />
+        ) : (
+          <TestLink t={t} rev={d.meta.head} line={t.line} title="Test in this PR" />
+        )}
+      </div>
+      {ch === 'changed' && t.before ? (
+        <>
+          {t.whatChanged && (
+            <p className="test-what-changed">
+              <Inline text={t.whatChanged} />
+            </p>
+          )}
+          <div className="test-ba">
+            <div className="test-before">
+              <span className="sub-label">
+                Before this PR{t.oldTitle ? ' · named “' + t.oldTitle + '”' : ''}{' '}
+                <TestLink t={t} rev={d.meta.base} line={t.baseLine} title="Test before this PR" />
+              </span>
+              {rows(t.before.scenario, t.before.output)}
+            </div>
+            <div className="test-after">
+              <span className="sub-label">Now</span>
+              {rows(t.scenario, t.output)}
+            </div>
+          </div>
+        </>
+      ) : ch === 'removed' ? (
+        rows(t.scenario, t.output, 'What it checked')
+      ) : (
+        rows(t.scenario, t.output)
+      )}
+      {ch === 'relevant' && t.why && (
+        <p className="test-why">
+          <b>Why it is relevant:</b> <Inline text={t.why} />
+        </p>
+      )}
+    </li>
+  )
+}
+function TestReport({ tests, hidden = 0 }: { tests: TestCase[]; hidden?: number }) {
+  const skipped =
+    hidden > 0
+      ? hidden +
+        ' existing test' +
+        (hidden === 1 ? '' : 's') +
+        ' that this PR does not touch and that do not check the changed behaviour ' +
+        (hidden === 1 ? 'is' : 'are') +
+        ' left out.'
+      : ''
+  if (tests.length === 0)
+    return (
+      <div className="item-tests item-tests-none">
+        <span className="sub-label">How this is tested</span>
+        <p>
+          {hidden > 0
+            ? 'No new, changed, removed or relevant test covers this. ' + skipped
+            : 'The review found no test that exercises this.'}
+        </p>
+      </div>
+    )
+  const live = tests.filter(t => t.change !== 'removed')
+  const passed = live.filter(t => t.result === 'pass').length
+  const failed = live.filter(t => t.result === 'fail').length
+  const counts = TEST_GROUPS.map(g => [g, tests.filter(t => t.change === g.key).length] as const).filter(
+    ([, n]) => n > 0,
+  )
+  const status =
+    live.length && passed === live.length ? ' · all passed' : failed ? ' · ' + failed + ' failed' : ''
+  return (
+    <details className="item-tests">
+      <summary>
+        <span>
+          How this is tested ·{' '}
+          {counts.map(([g, n]) => n + ' ' + (g.key === 'relevant' ? 'relevant' : g.key)).join(' · ')}
+          {status}
+        </span>
+      </summary>
+      {TEST_GROUPS.map(g => {
+        const list = tests.filter(t => t.change === g.key)
+        if (!list.length) return null
+        return (
+          <div className={'test-group test-group-' + g.key} key={g.key}>
+            <div className="test-group-head">
+              <b>
+                {g.label} · {list.length}
+              </b>
+              <span>{g.hint}</span>
+            </div>
+            <ol className="test-cases">
+              {list.map((t, i) => (
+                <TestCaseView t={t} key={i} />
+              ))}
+            </ol>
+          </div>
+        )
+      })}
+      {skipped && <p className="fine">{skipped}</p>}
+      <p className="fine">
+        Passed and Failed come from the test run recorded under Verification, at this PR's head revision.
+      </p>
+    </details>
+  )
+}
+function ItemNote({ n, blockAnchor, file }: { n: Item; blockAnchor: string; file: string }) {
+  const r = useContext(Ctx)
+  const st = n.status
+  const range =
+    (n.side === 'old' ? 'Old ' : 'New ') +
+    (n.start === n.end ? 'line ' + n.start : 'lines ' + n.start + '–' + n.end)
+  const key = 'item:' + blockAnchor + ':' + n.key
+  const anchor = 'item-' + blockAnchor + ':' + n.key
+  return (
+    <div className={'item-note item-' + st + (r.viewed[key] ? ' is-reviewed' : '')} id={anchor}>
+      <div className="item-head">
+        <span className={'status-badge status-badge-' + st}>{STATUS_LABEL[st] ?? st}</span>
+        <span className="item-kind">{KIND_LABEL[n.kind ?? ''] ?? n.kind ?? ''}</span>
+        <code className="item-name">{n.name}</code>
+        <span className="note-range">{range}</span>
+      </div>
+      <p>
+        <Inline text={n.text} />
+      </p>
+      {st === 'changed' && (n.before || n.now) && (
+        <div className="item-ba">
+          <div className="item-before">
+            <span className="sub-label">
+              Before this PR
+              {n.oldStart != null &&
+                ' · old ' +
+                  (n.oldStart === n.oldEnd ? 'line ' + n.oldStart : 'lines ' + n.oldStart + '–' + n.oldEnd)}
+            </span>
+            <p>
+              <Inline text={n.before || '—'} />
+            </p>
+          </div>
+          <div className="item-now">
+            <span className="sub-label">Now</span>
+            <p>
+              <Inline text={n.now || '—'} />
+            </p>
+          </div>
+        </div>
+      )}
+      {st === 'removed' && n.whyRemoved && (
+        <div className="item-why">
+          <span className="sub-label">Why it was removed</span>
+          <p>
+            <Inline text={n.whyRemoved} />
+          </p>
+        </div>
+      )}
+      {n.tests && <TestReport tests={n.tests} hidden={n.testsHidden ?? 0} />}
+      <BoxActions anchor={anchor} label={file.split('/').pop() + ' · ' + n.name} reviewId={key} />
+    </div>
+  )
+}
+function Diff({ block, startCollapsed = false }: { block: Block; startCollapsed?: boolean }) {
+  const d = useData()
+  const api = useContext(Ctx)
   const [fullSide, setFullSide] = useState<'old' | 'new'>(block.status === 'removed' ? 'old' : 'new')
-  const segments: { rows: DiffRow[]; notes: CodeNote[] }[] = []
-  let rows: DiffRow[] = []
-  for (const row of block.rows) {
-    rows.push(row)
-    const notes = block.notes.filter(n => (n.side === 'old' ? row.old : row.new) === n.after)
-    if (notes.length) {
-      segments.push({ rows, notes })
-      rows = []
-    }
+  const doneKey = 'done:' + block.anchor
+  const reviewed = !!api.viewed[doneKey]
+  const staleMark = !reviewed && !!api.stale[doneKey]
+  const shared = d.steps.filter(s => s.blocks.some(b => b.file === block.file)).length > 1
+  const [open, setOpen] = useState(!startCollapsed && !reviewed)
+  const toggleRef = useRef<HTMLButtonElement>(null)
+  const headIntoView = () =>
+    requestAnimationFrame(() => {
+      const el = document.getElementById(block.id)
+      if (el && el.getBoundingClientRect().top < 0) el.scrollIntoView({ behavior: 'instant', block: 'start' })
+    })
+  const toggleOpen = () => {
+    if (open) headIntoView()
+    setOpen(!open)
   }
-  if (rows.length) segments.push({ rows, notes: [] })
+  const markFile = () => {
+    if (!reviewed) {
+      setOpen(false)
+      headIntoView()
+      requestAnimationFrame(() => toggleRef.current?.focus())
+    }
+    api.toggleViewed(doneKey)
+  }
+  // Each item note opens a segment above the first row of its code (index `at` in block.rows).
+  const segments: { rows: DiffRow[]; items: Item[] }[] = []
+  block.rows.forEach((row, i) => {
+    const items = block.items.filter(n => n.at === i)
+    if (items.length || !segments.length) segments.push({ rows: [], items })
+    segments[segments.length - 1].rows.push(row)
+  })
   const basePath = block.previous || block.file
   const hasNew = block.file in d.source
   const hasOld = basePath in d.sourceBase
   const fullText = fullSide === 'new' ? (d.source[block.file] ?? '') : (d.sourceBase[basePath] ?? '')
-  const fileUrl = (rev: string, path: string) =>
-    'https://github.com/' + d.meta.repo + '/blob/' + rev + '/' + path
+  const fileUrl = (rev: string, path: string) => blobUrl(d.meta.repo, rev, path)
   return (
-    <div className="diff-block" id={block.id}>
+    <div className={'diff-block' + (open ? '' : ' is-collapsed')} id={block.id}>
       <div className="diff-head">
+        <button
+          type="button"
+          className="collapse-toggle"
+          ref={toggleRef}
+          aria-expanded={open}
+          aria-label={(open ? 'Collapse ' : 'Expand ') + block.file}
+          title={open ? 'Collapse this file' : 'Expand this file'}
+          onClick={toggleOpen}
+        >
+          <span aria-hidden="true">{open ? '▾' : '▸'}</span>
+        </button>
         <div>
           <span className="badge">{block.kind}</span>
           {block.generated && <GeneratedBadge g={block.generated} />}
@@ -453,6 +767,8 @@ function Diff({ block }: { block: Block }) {
             </span>
           )}
           <span className="badge">{FILE_STATUS[block.status] ?? block.status}</span>
+          {reviewed && <span className="head-reviewed">✓ Reviewed</span>}
+          {staleMark && <span className="head-stale">Reviewed on an earlier version</span>}
         </div>
         <span className="delta">
           +{block.add} −{block.del}
@@ -461,324 +777,170 @@ function Diff({ block }: { block: Block }) {
           File on GitHub ↗
         </a>
       </div>
-      {block.generated && <GeneratedPanel g={block.generated} />}
-      {block.nonText ? (
-        <div className="nontext">
-          <div className="kicker">{block.nonText.kind} change · no text diff</div>
-          <p>{block.nonText.summary}</p>
-          {(block.nonText.base || block.nonText.head) && (
-            <dl>
-              <dt>Before</dt>
-              <dd>{block.nonText.base || '—'}</dd>
-              <dt>After</dt>
-              <dd>{block.nonText.head || '—'}</dd>
-            </dl>
-          )}
-          <p className={block.nonText.reviewed ? 'fine' : 'notice'}>
-            {block.nonText.reviewed
-              ? 'Reviewed: ' + (block.nonText.evidence || 'checked by the bot')
-              : 'Not reviewed: the bot could not inspect this change. Check it yourself before approving.'}
-          </p>
-        </div>
-      ) : (
-        <>
-          {block.explanation && (
-            <div className="block-explanation">
-              <span className="kicker">What this code does</span>
-              <p>{block.explanation}</p>
-            </div>
-          )}
-          <div className="number-guide">
-            <span className="comment-col">+</span>
-            <span>Old</span>
-            <span>New</span>
-            <p>Old = original file · New = PR file. Blank means the line does not exist in that version.</p>
+      <div className="diff-body">
+        {block.generated && <GeneratedPanel g={block.generated} />}
+        {block.nonText ? (
+          <div className="nontext">
+            <div className="kicker">{block.nonText.kind} change · no text diff</div>
+            <p>{block.nonText.summary}</p>
+            {(block.nonText.base || block.nonText.head) && (
+              <dl>
+                <dt>Before</dt>
+                <dd>{block.nonText.base || '—'}</dd>
+                <dt>After</dt>
+                <dd>{block.nonText.head || '—'}</dd>
+              </dl>
+            )}
+            <p className={block.nonText.reviewed ? 'fine' : 'notice'}>
+              {block.nonText.reviewed
+                ? 'Reviewed: ' + (block.nonText.evidence || 'checked by the bot')
+                : 'Not reviewed: the bot could not inspect this change. Check it yourself before approving.'}
+            </p>
           </div>
-          {segments.map((segment, si) => (
-            <div className="diff-segment" key={si}>
+        ) : (
+          <>
+            {(block.summary || block.points.length > 0) && (
               <div
-                className="diff-lines"
-                role="region"
-                aria-label={'Changes to ' + block.file + ' part ' + (si + 1)}
-                tabIndex={0}
+                className={'block-explanation' + (api.viewed['file:' + block.anchor] ? ' is-reviewed' : '')}
+                id={'file-' + block.anchor}
               >
-                {segment.rows.map((r, i) =>
-                  r.kind === 'hunk' || r.kind === 'gap' ? (
-                    <div className={'diff-meta ' + r.kind} key={i}>
-                      {r.text}
-                    </div>
-                  ) : (
-                    <CodeRow key={i} row={r} file={block.file} />
-                  ),
+                <span className="kicker">What this file does</span>
+                {block.summary && (
+                  <p className="block-summary">
+                    <Inline text={block.summary} />
+                  </p>
                 )}
+                {block.points.length > 0 && (
+                  <ol className="block-points">
+                    {block.points.map((p, i) => (
+                      <li key={i}>
+                        <Inline text={p} />
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                <BoxActions
+                  anchor={'file-' + block.anchor}
+                  label={block.file + ' · what this file does'}
+                  reviewId={'file:' + block.anchor}
+                />
               </div>
-              {segment.notes.map(n => (
-                <div className="code-explanation" key={n.side + '-' + n.start}>
-                  <div>
-                    <span className="note-range">
-                      {n.side === 'old' ? 'Removed · Old' : 'New'}{' '}
-                      {n.start === n.end ? 'line ' + n.start : 'lines ' + n.start + '–' + n.end}
-                    </span>
-                    <h4>{n.title}</h4>
-                  </div>
-                  <p>{n.text}</p>
-                </div>
-              ))}
+            )}
+            <div className="number-guide">
+              <span className="comment-col">+</span>
+              <span>Old</span>
+              <span>New</span>
+              <p>Old = original file · New = PR file. Blank means the line does not exist in that version.</p>
             </div>
-          ))}
-          {(hasNew || hasOld) && (
-            <details className="full-context">
-              <summary>
-                Show the complete file{' '}
-                {hasNew && block.contextEnd > 0 && (
-                  <span>
-                    PR lines {block.contextStart}–{block.contextEnd} cover this change
-                  </span>
-                )}
-              </summary>
-              <p className="fine">
-                Exact source, not reconstructed. Full-file lines are context and are not counted as extra
-                changes. Every line supports + comments.
-              </p>
-              <div className="row file-version">
-                <button
-                  aria-pressed={fullSide === 'new'}
-                  onClick={() => setFullSide('new')}
-                  disabled={!hasNew}
-                >
-                  PR file · {d.meta.head.slice(0, 7)}
-                </button>
-                <button
-                  aria-pressed={fullSide === 'old'}
-                  onClick={() => setFullSide('old')}
-                  disabled={!hasOld}
-                >
-                  Original file · {d.meta.base.slice(0, 7)}
-                </button>
-                <a
-                  target="_blank"
-                  rel="noreferrer"
-                  href={
-                    fullSide === 'new' ? fileUrl(d.meta.head, block.file) : fileUrl(d.meta.base, basePath)
-                  }
-                >
-                  Open this version ↗
-                </a>
-              </div>
-              <div className="number-guide">
-                <span className="comment-col">+</span>
-                <span>Old</span>
-                <span>New</span>
-                <p>
-                  {fullSide === 'new' ? 'PR file' : 'Original file'} · {fileLines(fullText).length} lines
-                </p>
-              </div>
-              <div className="source-lines" tabIndex={0}>
-                {fileLines(fullText).map((text, i) => (
-                  <CodeRow
-                    key={fullSide + '-' + i}
-                    row={{
-                      kind: 'context',
-                      old: fullSide === 'old' ? i + 1 : null,
-                      new: fullSide === 'new' ? i + 1 : null,
-                      text,
-                    }}
-                    file={fullSide === 'new' ? block.file : basePath}
-                    full
-                  />
+            {segments.map((segment, si) => (
+              <div className="diff-segment" key={si}>
+                {segment.items.map(n => (
+                  <ItemNote n={n} blockAnchor={block.anchor} file={block.file} key={n.key} />
                 ))}
-              </div>
-            </details>
-          )}
-        </>
-      )}
-    </div>
-  )
-}
-const NODE_W = 190,
-  NODE_H = 86,
-  GAP_X = 74,
-  GAP_Y = 46
-function safeId(text: string) {
-  return text.replace(/[^a-zA-Z0-9_-]/g, '_')
-}
-function DiagramView({ dg }: { dg: Diagram }) {
-  const api = useContext(Ctx)
-  const d = useData()
-  const [selected, setSelected] = useState<string | null>(null)
-  const cols = Math.max(1, ...dg.nodes.map(n => n.col + 1)),
-    rowsN = Math.max(1, ...dg.nodes.map(n => n.row + 1))
-  const width = cols * NODE_W + (cols - 1) * GAP_X,
-    height = rowsN * NODE_H + (rowsN - 1) * GAP_Y
-  const pos = (n: DNode) => ({ x: n.col * (NODE_W + GAP_X), y: n.row * (NODE_H + GAP_Y) })
-  const byId = Object.fromEntries(dg.nodes.map(n => [n.id, n]))
-  const prefix = 'dg:' + dg.id + ':'
-  const mid = safeId(dg.id)
-  const count = (a: string) => api.comments.filter(c => c.anchor === a).length
-  function clip(cx: number, cy: number, dx: number, dy: number) {
-    const t = Math.min(
-      dx ? (NODE_W / 2 + 4) / Math.abs(dx) : Infinity,
-      dy ? (NODE_H / 2 + 4) / Math.abs(dy) : Infinity,
-    )
-    return { x: cx + dx * t, y: cy + dy * t }
-  }
-  const edges = dg.edges
-    .filter(e => byId[e.from] && byId[e.to])
-    .map(e => {
-      const a = pos(byId[e.from]),
-        b = pos(byId[e.to])
-      const ax = a.x + NODE_W / 2,
-        ay = a.y + NODE_H / 2,
-        bx = b.x + NODE_W / 2,
-        by = b.y + NODE_H / 2
-      const s = clip(ax, ay, bx - ax, by - ay),
-        t = clip(bx, by, ax - bx, ay - by)
-      return { e, s, t, m: { x: (s.x + t.x) / 2, y: (s.y + t.y) / 2 } }
-    })
-  const sel = selected?.startsWith('node:') ? byId[selected.slice(5)] : null
-  const selEdge = selected?.startsWith('edge:') ? dg.edges.find(e => 'edge:' + e.id === selected) : null
-  const selLabel = sel
-    ? dg.title + ' · box “' + sel.label + '”'
-    : selEdge
-      ? dg.title +
-        ' · arrow ' +
-        (byId[selEdge.from]?.label ?? selEdge.from) +
-        ' → ' +
-        (byId[selEdge.to]?.label ?? selEdge.to)
-      : ''
-  const stepOf = (id?: string) => d.steps.find(s => s.id === id)
-  return (
-    <figure className="diagram" id={'diagram-' + dg.id}>
-      <figcaption className="diagram-head">
-        <div>
-          <span className="kicker">Diagram</span>
-          <h4>{dg.title}</h4>
-          {dg.caption && <p>{dg.caption}</p>}
-        </div>
-        <div className="diagram-legend">
-          {['new', 'changed', 'removed', 'same'].map(s => (
-            <span key={s}>
-              <i className={'legend-swatch st-' + s} />
-              {STATUS_LABEL[s]}
-            </span>
-          ))}
-          <span>Click a box or arrow to comment</span>
-        </div>
-      </figcaption>
-      <div className="diagram-canvas-wrap" tabIndex={0} role="region" aria-label={dg.title}>
-        <div className="diagram-canvas" style={{ width, height }}>
-          <svg width={width} height={height} viewBox={'0 0 ' + width + ' ' + height} aria-hidden="true">
-            <defs>
-              {['new', 'changed', 'removed', 'same'].map(s => (
-                <marker
-                  key={s}
-                  id={mid + '-m-' + s}
-                  className={'marker st-' + s}
-                  viewBox="0 0 10 10"
-                  refX="9"
-                  refY="5"
-                  markerWidth="7"
-                  markerHeight="7"
-                  orient="auto-start-reverse"
+                <div
+                  className="diff-lines"
+                  role="region"
+                  aria-label={'Changes to ' + block.file + ' part ' + (si + 1)}
+                  tabIndex={0}
                 >
-                  <path d="M0 0 10 5 0 10z" />
-                </marker>
-              ))}
-            </defs>
-            {edges.map(({ e, s, t }) => (
-              <line
-                key={e.id}
-                className={
-                  'd-edge st-' + (e.status ?? 'same') + (selected === 'edge:' + e.id ? ' is-selected' : '')
-                }
-                x1={s.x}
-                y1={s.y}
-                x2={t.x}
-                y2={t.y}
-                markerEnd={'url(#' + mid + '-m-' + (e.status ?? 'same') + ')'}
-              />
+                  {segment.rows.map((r, i) =>
+                    r.kind === 'hunk' || r.kind === 'gap' ? (
+                      <div className={'diff-meta ' + r.kind} key={i}>
+                        {r.text}
+                      </div>
+                    ) : (
+                      <CodeRow key={i} row={r} file={block.file} />
+                    ),
+                  )}
+                </div>
+              </div>
             ))}
-          </svg>
-          {dg.nodes.map(n => {
-            const p = pos(n)
-            const a = prefix + 'node:' + n.id
-            const c = count(a)
-            const st = n.status ?? 'same'
-            return (
-              <button
-                type="button"
-                key={n.id}
-                className={'d-node st-' + st}
-                style={{ left: p.x, top: p.y, width: NODE_W, height: NODE_H }}
-                aria-pressed={selected === 'node:' + n.id}
-                aria-label={STATUS_LABEL[st] + ' box: ' + n.label + (c ? ', ' + c + ' comments' : '')}
-                onClick={() => setSelected(selected === 'node:' + n.id ? null : 'node:' + n.id)}
-              >
-                <span className="d-status">
-                  {STATUS_LABEL[st]}
-                  {n.step && stepOf(n.step) ? ' · ' + stepOf(n.step)?.label : ''}
-                </span>
-                <strong>{n.label}</strong>
-                {n.detail && <span className="d-detail">{n.detail}</span>}
-                {n.file && <code>{n.file}</code>}
-                {c > 0 && (
-                  <span className="d-count">
-                    {c} comment{c === 1 ? '' : 's'}
-                  </span>
-                )}
-              </button>
-            )
-          })}
-          {edges.map(({ e, m }) => {
-            const a = prefix + 'edge:' + e.id
-            const c = count(a)
-            return (
-              <button
-                type="button"
-                key={e.id}
-                className={'d-edge-btn st-' + (e.status ?? 'same')}
-                style={{ left: m.x, top: m.y }}
-                aria-pressed={selected === 'edge:' + e.id}
-                aria-label={
-                  'Arrow from ' +
-                  (byId[e.from]?.label ?? e.from) +
-                  ' to ' +
-                  (byId[e.to]?.label ?? e.to) +
-                  (e.label ? ': ' + e.label : '') +
-                  (c ? ', ' + c + ' comments' : '')
-                }
-                onClick={() => setSelected(selected === 'edge:' + e.id ? null : 'edge:' + e.id)}
-              >
-                {e.label || '·'}
-                {c > 0 ? ' · ' + c : ''}
-              </button>
-            )
-          })}
+            {(hasNew || hasOld) && (
+              <details className="full-context">
+                <summary>
+                  Show the complete file{' '}
+                  {hasNew && block.contextEnd > 0 && (
+                    <span>
+                      PR lines {block.contextStart}–{block.contextEnd} cover this change
+                    </span>
+                  )}
+                </summary>
+                <p className="fine">
+                  Exact source, not reconstructed. Full-file lines are context and are not counted as extra
+                  changes. Every line supports + comments.
+                </p>
+                <div className="row file-version">
+                  <button
+                    aria-pressed={fullSide === 'new'}
+                    onClick={() => setFullSide('new')}
+                    disabled={!hasNew}
+                  >
+                    PR file · {d.meta.head.slice(0, 7)}
+                  </button>
+                  <button
+                    aria-pressed={fullSide === 'old'}
+                    onClick={() => setFullSide('old')}
+                    disabled={!hasOld}
+                  >
+                    Original file · {d.meta.base.slice(0, 7)}
+                  </button>
+                  <a
+                    target="_blank"
+                    rel="noreferrer"
+                    href={
+                      fullSide === 'new' ? fileUrl(d.meta.head, block.file) : fileUrl(d.meta.base, basePath)
+                    }
+                  >
+                    Open this version ↗
+                  </a>
+                </div>
+                <div className="number-guide">
+                  <span className="comment-col">+</span>
+                  <span>Old</span>
+                  <span>New</span>
+                  <p>
+                    {fullSide === 'new' ? 'PR file' : 'Original file'} · {fileLines(fullText).length} lines
+                  </p>
+                </div>
+                <div className="source-lines" tabIndex={0}>
+                  {fileLines(fullText).map((text, i) => (
+                    <CodeRow
+                      key={fullSide + '-' + i}
+                      row={{
+                        kind: 'context',
+                        old: fullSide === 'old' ? i + 1 : null,
+                        new: fullSide === 'new' ? i + 1 : null,
+                        text,
+                      }}
+                      file={fullSide === 'new' ? block.file : basePath}
+                      full
+                    />
+                  ))}
+                </div>
+              </details>
+            )}
+          </>
+        )}
+        <div className="file-done">
+          <button
+            type="button"
+            className={'box-reviewed ' + (reviewed ? 'is-on' : '')}
+            disabled={api.saving}
+            aria-pressed={reviewed}
+            onClick={markFile}
+          >
+            {reviewed ? '✓ File reviewed' : staleMark ? 'Mark file reviewed again' : 'Mark file reviewed'}
+          </button>
+          <span className="fine">
+            {reviewed
+              ? 'Click to undo.'
+              : shared
+                ? "Marks this step's changes to the file as reviewed and collapses them. Other steps keep their own marks."
+                : 'Marks the whole file as reviewed and collapses it.'}
+          </span>
         </div>
       </div>
-      {selected && (sel || selEdge) && (
-        <div className="diagram-thread">
-          <div className="row">
-            <strong>{selLabel}</strong>
-            {sel?.step && stepOf(sel.step) && (
-              <a className="chip" href={'#' + sel.step}>
-                Open {stepOf(sel.step)?.label}
-              </a>
-            )}
-            {sel?.detail && <span className="fine">{sel.detail}</span>}
-            <button className="quiet" onClick={() => setSelected(null)}>
-              Close
-            </button>
-          </div>
-          <Thread
-            key={selected}
-            anchor={prefix + selected}
-            label={selLabel}
-            startOpen={count(prefix + selected) === 0}
-          />
-        </div>
-      )}
-    </figure>
+    </div>
   )
 }
 function navigateWithinWorkbook(event: MouseEvent<HTMLElement>) {
@@ -802,24 +964,31 @@ function navigateWithinWorkbook(event: MouseEvent<HTMLElement>) {
   if (!target) return
   for (let parent = target.parentElement; parent; parent = parent.parentElement)
     if (parent instanceof HTMLDetailsElement) parent.open = true
-  target.style.scrollMarginTop = '20px'
+  target
+    .closest('.diff-block.is-collapsed')
+    ?.querySelector<HTMLButtonElement>(':scope > .diff-head > .collapse-toggle')
+    ?.click()
   target.tabIndex = -1
-  target.focus({ preventScroll: true })
-  target.scrollIntoView({ behavior: 'instant', block: 'start', inline: 'nearest' })
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      // Inside a file, keep the target clear of that file's sticky title bar.
+      const block = target.closest<HTMLElement>('.diff-block')
+      const head = block && block !== target ? block.querySelector<HTMLElement>(':scope > .diff-head') : null
+      target.style.scrollMarginTop = (head ? Math.ceil(head.getBoundingClientRect().height) + 12 : 20) + 'px'
+      target.focus({ preventScroll: true })
+      target.scrollIntoView({ behavior: 'instant', block: 'start', inline: 'nearest' })
+    }),
+  )
 }
-function diagramOwners(d: Content) {
-  const m: Record<string, string> = {}
-  for (const dg of d.purpose.diagrams) m[dg.id] = 'scope'
-  for (const g of d.groups) for (const dg of g.diagrams) m[dg.id] = 'group-' + g.id
-  for (const s of d.steps) for (const dg of s.diagrams) m[dg.id] = s.id
-  return m
-}
-function commentOwners(d: Content, owners: Record<string, string>, comment: Comment): string[] {
-  const direct = d.steps.find(s => comment.anchor === s.id || comment.anchor === 'finding-' + s.id)
+function commentOwners(d: Content, comment: Comment): string[] {
+  const direct = d.steps.find(s => comment.anchor === s.id || comment.anchor === 'verdict-' + s.id)
   if (direct) return [direct.id]
-  if (comment.anchor.startsWith('dg:')) {
-    const id = comment.anchor.slice(3).replace(/:(node|edge):[^:]*$/, '')
-    return owners[id] ? [owners[id]] : []
+  if (comment.anchor.startsWith('item-') || comment.anchor.startsWith('file-')) {
+    const a = comment.anchor
+    const owner = d.steps.find(s =>
+      s.blocks.some(b => a === 'file-' + b.anchor || a.startsWith('item-' + b.anchor + ':')),
+    )
+    return owner ? [owner.id] : []
   }
   if (
     ['scope', 'ledger', 'review-result', 'verification'].includes(comment.anchor) ||
@@ -862,12 +1031,11 @@ function ReviewMap({
   const [active, setActive] = useState('scope')
   const open = !collapsed || hovered || focused
   const linksRef = useRef<HTMLDivElement>(null)
-  const owners = useMemo(() => diagramOwners(d), [d])
   const counts = useMemo(() => {
-    const result: Record<string, number> = {}
-    for (const c of comments) for (const id of commentOwners(d, owners, c)) result[id] = (result[id] ?? 0) + 1
+    const result: Record<string, number> = Object.create(null)
+    for (const c of comments) for (const id of commentOwners(d, c)) result[id] = (result[id] ?? 0) + 1
     return result
-  }, [comments, d, owners])
+  }, [comments, d])
   const ids = useMemo(
     () => [
       'scope',
@@ -1038,6 +1206,54 @@ function ReviewMap({
     </aside>
   )
 }
+function VerdictView({ s }: { s: Step }) {
+  const d = useData()
+  const v = s.verdict
+  const ok = v.status === 'approved'
+  return (
+    <div className={'verdict ' + (ok ? 'verdict-is-ok' : 'verdict-is-changes')} id={'verdict-' + s.id}>
+      <div className="verdict-head">
+        <span className="kicker">My verdict</span>
+        <span className={'verdict-badge ' + (ok ? 'ok' : 'changes')}>
+          {ok ? '✓ Approved' : 'Changes requested'}
+        </span>
+      </div>
+      <p>
+        <Inline text={v.summary} />
+      </p>
+      {v.changes.length > 0 && (
+        <ol className="verdict-changes">
+          {v.changes.map((c, i) => (
+            <li key={i}>
+              <b>
+                <Inline text={c.title} />
+              </b>
+              <p>
+                <Inline text={c.body} />
+              </p>
+              {c.file && (
+                <a href={blobUrl(d.meta.repo, d.meta.head, c.file, c.line)} target="_blank" rel="noreferrer">
+                  <code>
+                    {c.file.split('/').pop()}
+                    {c.line ? ':' + c.line : ''}
+                  </code>{' '}
+                  ↗
+                </a>
+              )}
+              {c.draft && (
+                <details>
+                  <summary>Suggested GitHub comment · not posted</summary>
+                  <p className="draft">{c.draft}</p>
+                </details>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+      <Thread anchor={'verdict-' + s.id} label={s.label + ' · verdict'} />
+    </div>
+  )
+}
 function StepView({ s, viewedButton }: { s: Step; viewedButton: (id: string) => ReactElement }) {
   const d = useData()
   const label = (id: string) => d.steps.find(x => x.id === id)?.label ?? id
@@ -1074,78 +1290,12 @@ function StepView({ s, viewedButton }: { s: Step; viewedButton: (id: string) => 
           )}
         </div>
       )}
-      {s.diagrams.map(dg => (
-        <DiagramView dg={dg} key={dg.id} />
-      ))}
       <div className="step-code">
-        {s.blocks
-          .filter(b => !b.support)
-          .map(b => (
-            <Diff block={b} key={b.id} />
-          ))}
-      </div>
-      <div className="proof">
-        <div className="kicker">What I tested or checked</div>
-        <p>{s.checked}</p>
-        <strong>{s.result}</strong>
-      </div>
-      {s.finding && (
-        <div className="finding">
-          <span className="kicker">{s.finding.kind}</span>
-          <h4>{s.finding.title}</h4>
-          <p>{s.finding.body}</p>
-          {s.finding.draft && (
-            <details>
-              <summary>Suggested GitHub comment · not posted</summary>
-              <p className="draft">{s.finding.draft}</p>
-              {s.finding.file && (
-                <a
-                  href={
-                    'https://github.com/' +
-                    d.meta.repo +
-                    '/blob/' +
-                    d.meta.head +
-                    '/' +
-                    s.finding.file +
-                    (s.finding.line ? '#L' + s.finding.line : '')
-                  }
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {s.finding.file}
-                  {s.finding.line ? ':' + s.finding.line : ''} ↗
-                </a>
-              )}
-            </details>
-          )}
-          <Thread anchor={'finding-' + s.id} label={s.label + ' finding: ' + s.finding.title} />
-        </div>
-      )}
-      <p className="boundary">
-        <b>What this does not prove.</b> {s.limits}
-      </p>
-      {s.blocks
-        .filter(b => b.support)
-        .map(b => (
-          <details className="support" key={b.id}>
-            <summary>
-              <span>
-                <b>{b.kind} changes</b>
-                {b.generated && (
-                  <>
-                    {' '}
-                    <GeneratedBadge g={b.generated} />
-                  </>
-                )}{' '}
-                · <code>{b.file}</code>
-              </span>
-              <span className="delta">
-                +{b.add} −{b.del}
-              </span>
-            </summary>
-            <Diff block={b} />
-          </details>
+        {s.blocks.map(b => (
+          <Diff block={b} key={b.anchor} startCollapsed={b.support} />
         ))}
+      </div>
+      <VerdictView s={s} />
       <Thread anchor={s.id} label={s.label + ' · ' + s.title} />
     </article>
   )
@@ -1159,9 +1309,38 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
   const c = usePromptQlArtifact<{ comments: Comment[] }>(COMMENTS)
   const exec = usePromptQlExecuteProgram()
   const persist = usePromptQlExecuteProgram()
-  const comments = c.status === 'ready' && Array.isArray(c.data?.comments) ? c.data.comments : []
+  const comments = useMemo(() => {
+    // A comment left on a step's finding in format 1 belongs to that step's verdict now. An anchor that is a
+    // current step id, such as a step named finding-upload, stays on that step.
+    const stepIds = new Set(d.steps.map(s => s.id))
+    const legacy = (anchor: string) =>
+      anchor.startsWith('finding-') && !stepIds.has(anchor) && stepIds.has(anchor.slice('finding-'.length))
+    return (c.status === 'ready' && Array.isArray(c.data?.comments) ? c.data.comments : []).map(x =>
+      legacy(x.anchor) ? { ...x, anchor: 'verdict-' + x.anchor.slice('finding-'.length) } : x,
+    )
+  }, [c.status, c.data, d.steps])
   const pending = comments.filter(x => !x.resolved && !x.sent)
-  const staleViewed = !!state.head && state.head !== d.meta.head && Object.keys(state.viewed).length > 0
+  const marks = useMemo(() => {
+    // No prototype, so a step id such as `constructor` is never read as an inherited property.
+    const current: Record<string, boolean> = Object.create(null)
+    const stale: Record<string, boolean> = Object.create(null)
+    for (const [id, rev] of Object.entries(state.viewed)) (rev === d.meta.head ? current : stale)[id] = true
+    return { current, stale }
+  }, [state.viewed, d.meta.head])
+  // Marks on boxes this version no longer shows, such as a removed item, are not reported.
+  const reviewIds = useMemo(() => {
+    const ids = new Set(['scope'])
+    for (const s of d.steps) {
+      ids.add(s.id)
+      for (const b of s.blocks) {
+        ids.add('done:' + b.anchor)
+        if (!b.nonText && (b.summary || b.points.length > 0)) ids.add('file:' + b.anchor)
+        for (const n of b.items) ids.add('item:' + b.anchor + ':' + n.key)
+      }
+    }
+    return ids
+  }, [d.steps])
+  const staleCount = Object.keys(marks.stale).filter(id => reviewIds.has(id)).length
   async function op(kind: string, value: Comment | string) {
     setError('')
     const args =
@@ -1181,12 +1360,11 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
     return false
   }
   async function save(next: State) {
-    const withHead = { ...next, head: d.meta.head }
-    setState(withHead)
+    setState(next)
     const r = await persist.run({
       description: 'Remember the reviewbook theme and reviewed steps',
       entrypoint: ACTIONS,
-      arguments: ['--action', 'state', '--state', JSON.stringify(withHead)],
+      arguments: ['--action', 'state', '--state', JSON.stringify(next)],
     })
     if (r.outcome !== 'completed') setError(r.error || 'Could not save reviewer state.')
   }
@@ -1211,14 +1389,21 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
     if (r.outcome === 'completed') c.reload()
     else setError(r.error || 'Comments were not sent.')
   }
+  // A mark on the current head is undone; a missing or earlier-revision mark is set on the current head.
+  function toggleViewed(id: string) {
+    const viewed = { ...state.viewed }
+    if (viewed[id] === d.meta.head) delete viewed[id]
+    else viewed[id] = d.meta.head
+    void save({ ...state, viewed })
+  }
   function viewedButton(id: string) {
     return (
       <button
         disabled={persist.isRunning}
-        aria-pressed={!!state.viewed[id]}
-        onClick={() => void save({ ...state, viewed: { ...state.viewed, [id]: !state.viewed[id] } })}
+        aria-pressed={!!marks.current[id]}
+        onClick={() => toggleViewed(id)}
       >
-        {state.viewed[id] ? '✓ Reviewed' : 'Mark reviewed'}
+        {marks.current[id] ? '✓ Reviewed' : marks.stale[id] ? 'Mark reviewed again' : 'Mark reviewed'}
       </button>
     )
   }
@@ -1228,7 +1413,17 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
   const gen = d.coverage.generated ?? {}
   const genTotal = Object.values(gen).reduce((a, b) => a + b, 0)
   return (
-    <Ctx.Provider value={{ comments, busy: exec.isRunning, op }}>
+    <Ctx.Provider
+      value={{
+        comments,
+        busy: exec.isRunning,
+        op,
+        viewed: marks.current,
+        stale: marks.stale,
+        saving: persist.isRunning,
+        toggleViewed,
+      }}
+    >
       <div className={'workbook ' + (state.theme === 'dark' ? 'dark' : '')}>
         <main
           className={'main-with-map ' + (mapCollapsed ? 'nav-compact' : '')}
@@ -1237,7 +1432,7 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
           <ReviewMap
             collapsed={mapCollapsed}
             onToggle={() => setMapCollapsed(!mapCollapsed)}
-            viewed={state.viewed}
+            viewed={marks.current}
             comments={comments}
           />
           <header className="mast">
@@ -1275,10 +1470,11 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
             ))}
             <span>Read-only · nothing is posted to GitHub</span>
           </div>
-          {staleViewed && (
+          {staleCount > 0 && (
             <div className="notice">
-              Your reviewed marks were made on an earlier version ({state.head?.slice(0, 7)}). The PR has
-              changed since; re-check steps before relying on them.
+              {staleCount === 1 ? '1 reviewed mark was' : staleCount + ' reviewed marks were'} made on an
+              earlier version of this PR. They show as not reviewed until you check them again and mark them
+              on this version.
             </div>
           )}
           {error && (
@@ -1304,8 +1500,7 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
               </p>
               {comments.length === 0 ? (
                 <p className="muted">
-                  No comments yet. Hover over a code line and click +, tap + on a touchscreen, or click a
-                  diagram box or arrow.
+                  No comments yet. Hover over a code line and click +, or tap + on a touchscreen.
                 </p>
               ) : (
                 comments.map(x => (
@@ -1368,19 +1563,6 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
                 ))}
               </div>
             )}
-            {p.diagrams.map(dg => (
-              <DiagramView dg={dg} key={dg.id} />
-            ))}
-            {p.reviewerNotes.length > 0 && (
-              <div className="boundary">
-                <b>Points for the reviewer:</b>
-                <ul>
-                  {p.reviewerNotes.map((t, i) => (
-                    <li key={i}>{t}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
             <details className="description">
               <summary>Read the complete PR description · exact original wording</summary>
               <pre>{p.description || 'The PR has no description.'}</pre>
@@ -1403,9 +1585,6 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
                       <p>{g.why}</p>
                     </div>
                   </header>
-                  {g.diagrams.map(dg => (
-                    <DiagramView dg={dg} key={dg.id} />
-                  ))}
                   {d.steps
                     .filter(s => s.group === g.id)
                     .map(s => (
@@ -1522,6 +1701,12 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
               PR version: <code>{d.meta.head}</code>
               <br />
               Compared with: <code>{d.meta.base}</code>
+              {d.verification.revision && (
+                <>
+                  <br />
+                  Tests ran on: <code>{d.verification.revision}</code>
+                </>
+              )}
             </p>
             {d.verification.summary.map((t, i) => (
               <p className="fine" key={i}>
@@ -1563,12 +1748,23 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
     </Ctx.Provider>
   )
 }
+/** Reviewed marks with their revisions; marks saved as `true` take the state's single `head`. */
+function readMarks(data: { viewed?: unknown; head?: unknown }) {
+  const out: Record<string, string> = {}
+  const legacy = typeof data.head === 'string' ? data.head : ''
+  if (data.viewed && typeof data.viewed === 'object')
+    for (const [id, rev] of Object.entries(data.viewed as Record<string, unknown>)) {
+      if (rev === true) out[id] = legacy
+      else if (typeof rev === 'string') out[id] = rev
+    }
+  return out
+}
 function Loaded({ d }: { d: Content }) {
-  const s = usePromptQlArtifact<State>(STATE)
+  const s = usePromptQlArtifact<{ theme?: string; viewed?: unknown; head?: unknown }>(STATE)
   if (s.status === 'loading') return <div className="boot">Loading reviewer preferences…</div>
   const initial: State =
     s.status === 'ready' && s.data && typeof s.data === 'object'
-      ? { theme: s.data.theme === 'dark' ? 'dark' : 'light', viewed: s.data.viewed ?? {}, head: s.data.head }
+      ? { theme: s.data.theme === 'dark' ? 'dark' : 'light', viewed: readMarks(s.data) }
       : { theme: 'light', viewed: {} }
   return (
     <DataCtx.Provider value={d}>
@@ -1586,7 +1782,7 @@ export default function App() {
         <button onClick={() => content.reload()}>Retry</button>
       </div>
     )
-  if (!content.data || content.data.format !== 1)
+  if (!content.data || content.data.format !== 2)
     return (
       <div className="boot">
         This reviewbook content uses an unsupported format. Ask the bot to rebuild it.
