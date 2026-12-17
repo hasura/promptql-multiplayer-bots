@@ -759,6 +759,96 @@ class AssembleTest(unittest.TestCase):
         self.assertEqual(items[0]["at"], 1)
 
 
+    # ------------------------------------------------------------------ Astra review
+    def test_declarations_skip_inline_block_comments_and_strings(self):
+        js = "const x = 1; /*\ntest('adds', () => {\n  expect(f()).toBe(1)\n})\n*/\n"
+        problems, _ = assemble.check_test(self.case("relevant", test="adds"), "t", self.ctx({"t.py": js}, {"t.py": js}))
+        self.assertProblem(problems, "'adds' is not declared in t.py at the head")
+        py = 'DOC = """\ndef test_a():\n    assert f() == 1\n"""\n'
+        problems, _ = assemble.check_test(self.case("relevant"), "t", self.ctx({"t.py": py}, {"t.py": py}))
+        self.assertProblem(problems, "'test_a' is not declared in t.py at the head")
+        real = "x = 1  /* note */\ntest('adds', () => {\n  expect(f()).toBe(1)\n})\n"
+        ctx = self.ctx({"t.py": real}, {"t.py": real})
+        self.assertEqual(assemble.check_test(self.case("relevant", test="adds"), "t", ctx)[0], [])
+
+    def test_brackets_in_comments_do_not_end_a_test(self):
+        base = "it('adds', () => {\n  /* }) */\n  expect(f()).toBe(1)\n})\n"
+        head = base.replace("toBe(1)", "toBe(2)")
+        ctx = self.ctx({"t.py": head}, {"t.py": base})
+        problems, _ = assemble.check_test(self.case("relevant", test="adds"), "t", ctx)
+        self.assertProblem(problems, "so this PR edits it: list it as changed, not relevant")
+        self.assertEqual(assemble.check_test(self.case("changed", test="adds"), "t", ctx)[0], [])
+        base = 'def test_a():\n    """Checks f() ) ] }."""\n    assert f() == 1\n'
+        ctx = self.ctx({"t.py": base.replace("== 1", "== 2")}, {"t.py": base})
+        problems, _ = assemble.check_test(self.case("relevant"), "t", ctx)
+        self.assertProblem(problems, "so this PR edits it")
+
+    def test_base_line_must_be_the_matching_occurrence(self):
+        a = "describe('a', () => {\n  it('returns null', () => {\n    expect(a()).toBe(null)\n  })\n})\n"
+        b = "describe('b', () => {\n  it('returns null', () => {\n    expect(b()).toBe(null)\n  })\n})\n"
+        ctx = self.ctx({"t.py": a + b}, {"t.py": a + b})
+        problems, _ = assemble.check_test(self.case("changed", test="returns null", line=2, baseLine=7), "t", ctx)
+        self.assertProblem(problems, "baseLine 7 of t.py is not the base occurrence of 'returns null': "
+                                     "head line 2 is unchanged at base line 2")
+        case = self.case("relevant", test="returns null", line=2, baseLine=2)
+        self.assertEqual(assemble.check_test(case, "t", ctx)[0], [])
+
+    def test_a_rename_must_be_real(self):
+        base = "def test_a():\n    assert f() == 1\n\n\ndef test_b():\n    assert g() == 1\n"
+        head = base + "\n\ndef test_c():\n    assert h() == 1\n"
+        ctx = self.ctx({"t.py": head}, {"t.py": base})
+        problems, _ = assemble.check_test(self.case("changed", oldTitle="test_b"), "t", ctx)
+        self.assertProblem(problems, "'test_a' at head line 1 is unchanged at base line 1, so it was not renamed from 'test_b'")
+        problems, _ = assemble.check_test(self.case("changed", test="test_c", oldTitle="test_b"), "t", ctx)
+        self.assertProblem(problems, "'test_b' at base line 5 is still at head line 5, so 'test_c' was not renamed from it")
+        base = "def test_old():\n    assert f() == 0\n"
+        head = "def test_new():\n    assert f() == 1\n"
+        ctx = self.ctx({"t.py": head}, {"t.py": base})
+        self.assertEqual(assemble.check_test(self.case("changed", test="test_new", oldTitle="test_old"), "t", ctx)[0], [])
+
+    def test_malformed_purpose_is_reported(self):
+        cases = [
+            ({"summary": "A summary"}, "purpose.summary must be a list of text"),
+            ({"heading": {"text": "x"}}, "purpose.heading is required, as text"),
+            ({"should": "Do it."}, "purpose.should must be a list of text"),
+            ({"shouldNot": [1]}, "purpose.shouldNot must be a list of text"),
+            ({"quote": ["x"]}, "purpose.quote must be text"),
+            ({"answered": [{"q": "Why?"}]}, 'purpose.answered must be a list of {"q": ..., "a": ...}'),
+        ]
+        for change, fragment in cases:
+            authored = copy.deepcopy(self.authored)
+            authored["purpose"].update(change)
+            _, _, problems = self.run_assemble(authored=authored)
+            self.assertProblem(problems, fragment)
+        authored = copy.deepcopy(self.authored)
+        authored["purpose"] = ["x"]
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "purpose must be an object")
+        content, _, _ = self.run_assemble()
+        self.assertEqual(content["purpose"]["summary"], [t.strip() for t in self.authored["purpose"]["summary"]])
+
+    def test_malformed_steps_and_groups_are_reported_not_raised(self):
+        authored = copy.deepcopy(self.authored)
+        authored["steps"][0]["id"] = ["setting"]
+        authored["steps"][1]["group"] = {"id": "B"}
+        authored["steps"].append("oops")
+        authored["groups"][0]["id"] = ["A"]
+        authored["groups"].append(7)
+        authored["ownership"].append("x")
+        authored["nonText"][0]["step"] = ["docs"]
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "step ids must be unique")
+        self.assertProblem(problems, "group must be a group id as text")
+        self.assertProblem(problems, "steps entry 5 must be an object")
+        self.assertProblem(problems, "groups entry 4 must be an object")
+        self.assertProblem(problems, "ownership entry 'x' must be an object naming its step as text")
+        self.assertProblem(problems, "nonText entry names unknown step")
+        authored = copy.deepcopy(self.authored)
+        authored["steps"] = {"id": "setting"}
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "steps must be a list")
+
+
 class ActionsStateTest(unittest.TestCase):
     def setUp(self):
         import types

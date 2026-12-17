@@ -36,7 +36,9 @@ python3 tools/assemble.py --snapshot sample/snapshot.json --authored sample/auth
 22. Gives blocks and items anchors built from step, path, side and name, so they do not move when blocks are reordered, keeps them to a bounded length, and refuses two items with the same name and side in one block.
 23. Requires simple step ids that do not take a page anchor, text step titles, labels and reasons, explanations with text step and file, a summary for a file that is only renamed, at most one explanation per step and file, and no explanation for a change without a text diff.
 24. Encodes file paths with spaces, `#` and `%` in GitHub links.
-25. `app/reviewbook_actions.py` keeps each reviewed mark's full key and revision, gives marks from an earlier interface the old state's head, and refuses an overlong key rather than cutting it.
+25. Reports malformed purpose, step, group, ownership and nonText entries as problems instead of raising, and checks the type of every purpose field.
+26. Ignores test declarations and brackets inside block comments and triple-quoted strings that open after code, refuses a `baseLine` that pairs a test with a different occurrence than the diff does, and refuses an `oldTitle` rename when either declaration survives unchanged.
+27. `app/reviewbook_actions.py` keeps each reviewed mark's full key and revision, gives marks from an earlier interface the old state's head, and refuses an overlong key rather than cutting it.
 
 ## Manual
 

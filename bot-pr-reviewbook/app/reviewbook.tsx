@@ -1032,7 +1032,7 @@ function ReviewMap({
   const open = !collapsed || hovered || focused
   const linksRef = useRef<HTMLDivElement>(null)
   const counts = useMemo(() => {
-    const result: Record<string, number> = {}
+    const result: Record<string, number> = Object.create(null)
     for (const c of comments) for (const id of commentOwners(d, c)) result[id] = (result[id] ?? 0) + 1
     return result
   }, [comments, d])
@@ -1309,24 +1309,38 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
   const c = usePromptQlArtifact<{ comments: Comment[] }>(COMMENTS)
   const exec = usePromptQlExecuteProgram()
   const persist = usePromptQlExecuteProgram()
-  const comments = useMemo(
-    () =>
-      (c.status === 'ready' && Array.isArray(c.data?.comments) ? c.data.comments : []).map(x =>
-        // Comments left on a step's finding in format 1 belong to that step's verdict now.
-        x.anchor.startsWith('finding-')
-          ? { ...x, anchor: 'verdict-' + x.anchor.slice('finding-'.length) }
-          : x,
-      ),
-    [c.status, c.data],
-  )
+  const comments = useMemo(() => {
+    // A comment left on a step's finding in format 1 belongs to that step's verdict now. An anchor that is a
+    // current step id, such as a step named finding-upload, stays on that step.
+    const stepIds = new Set(d.steps.map(s => s.id))
+    const legacy = (anchor: string) =>
+      anchor.startsWith('finding-') && !stepIds.has(anchor) && stepIds.has(anchor.slice('finding-'.length))
+    return (c.status === 'ready' && Array.isArray(c.data?.comments) ? c.data.comments : []).map(x =>
+      legacy(x.anchor) ? { ...x, anchor: 'verdict-' + x.anchor.slice('finding-'.length) } : x,
+    )
+  }, [c.status, c.data, d.steps])
   const pending = comments.filter(x => !x.resolved && !x.sent)
   const marks = useMemo(() => {
-    const current: Record<string, boolean> = {}
-    const stale: Record<string, boolean> = {}
+    // No prototype, so a step id such as `constructor` is never read as an inherited property.
+    const current: Record<string, boolean> = Object.create(null)
+    const stale: Record<string, boolean> = Object.create(null)
     for (const [id, rev] of Object.entries(state.viewed)) (rev === d.meta.head ? current : stale)[id] = true
     return { current, stale }
   }, [state.viewed, d.meta.head])
-  const staleCount = Object.keys(marks.stale).length
+  // Marks on boxes this version no longer shows, such as a removed item, are not reported.
+  const reviewIds = useMemo(() => {
+    const ids = new Set(['scope'])
+    for (const s of d.steps) {
+      ids.add(s.id)
+      for (const b of s.blocks) {
+        ids.add('done:' + b.anchor)
+        if (!b.nonText && (b.summary || b.points.length > 0)) ids.add('file:' + b.anchor)
+        for (const n of b.items) ids.add('item:' + b.anchor + ':' + n.key)
+      }
+    }
+    return ids
+  }, [d.steps])
+  const staleCount = Object.keys(marks.stale).filter(id => reviewIds.has(id)).length
   async function op(kind: string, value: Comment | string) {
     setError('')
     const args =

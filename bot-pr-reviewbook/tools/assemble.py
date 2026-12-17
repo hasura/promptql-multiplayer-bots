@@ -186,7 +186,51 @@ COMMENT_LINE = re.compile(r"^\s*(#|//|/\*|\*|--|;)")
 TEST_CALLS = r"(?:[\w$]+\.)*(?:it|test|describe|context|specify|scenario|example|suite|bench|Run)(?:\.[\w$]+)*"
 DECLARATION_HELP = ("a test counts only where it is declared: def, func, fn, fun, function, void or class followed by "
                     "its exact name, or it, test, describe, context, specify, scenario, example, suite, bench or "
-                    "t.Run called with its exact title in quotes; commented-out lines do not count")
+                    "t.Run called with its exact title in quotes; lines inside comments or multi-line strings do not count")
+
+
+def code_only(lines):
+    """The lines with block comments and triple-quoted strings blanked, wherever they open, so nothing in them is code."""
+    out, state = [], None  # an open /* comment, triple-quoted string or backtick string
+    for line in lines:
+        chars, i, quote = list(line), 0, None
+        while i < len(line):
+            if state in ("/*", '"""', "'''"):
+                close = "*/" if state == "/*" else state
+                j = line.find(close, i)
+                stop = len(line) if j < 0 else j + len(close)
+                chars[i:stop] = " " * (stop - i)
+                i = stop
+                if j >= 0:
+                    state = None
+                continue
+            ch = line[i]
+            if state == "`" or quote:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == (state or quote):
+                    state, quote = (None, quote) if state else (state, None)
+                i += 1
+                continue
+            if line.startswith(('"""', "'''"), i):
+                state = line[i:i + 3]
+                chars[i:i + 3] = "   "
+                i += 3
+            elif line.startswith("/*", i):
+                state = "/*"
+                chars[i:i + 2] = "  "
+                i += 2
+            elif line.startswith("//", i) or (ch == "#" and not line.startswith("#[", i)):
+                break
+            else:
+                if ch == "`":
+                    state = "`"
+                elif ch in "'\"":
+                    quote = ch
+                i += 1
+        out.append("".join(chars))
+    return out
 
 
 def declarations(lines, title):
@@ -202,26 +246,19 @@ def declarations(lines, title):
     each_call = re.compile(r"^\s*(?:[\w$]+\.)*(?:it|test|describe)(?:\.[\w$]+)*\.each\s*"
                            r"(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|`[^`]*`)\s*\(\s*(['\"`])" + t + r"\1")
     title_next = re.compile(r"^\s*(['\"`])" + t + r"\1")
-    out, in_block = [], False
-    for i, line in enumerate(lines):
-        s = line.strip()
-        if in_block:
-            in_block = "*/" not in s
-            continue
-        if s.startswith("/*"):
-            in_block = "*/" not in s[2:]
-            continue
-        if COMMENT_LINE.match(line):
+    out, code = [], code_only(lines)
+    for i, line in enumerate(code):
+        if not line.strip() or COMMENT_LINE.match(line):
             continue
         if any(p.match(line) for p in patterns):
             out.append(i)
-        elif each_start.match(line) and each_call.match("\n".join(lines[i:i + 200])):
+        elif each_start.match(line) and each_call.match("\n".join(code[i:i + 200])):
             out.append(i)
         elif call_open.match(line):
             j = i + 1
-            while j < len(lines) and not lines[j].strip():
+            while j < len(code) and not code[j].strip():
                 j += 1
-            if j < len(lines) and title_next.match(lines[j]):
+            if j < len(code) and title_next.match(code[j]):
                 out.append(i)
     return out
 
@@ -285,25 +322,26 @@ def test_span(lines, i):
         elif not (indent(lines[j]) > base or (indent(lines[j]) == base and s[0] in CLOSE)):
             break  # lines deeper than the declaration, or closing brackets, may belong to a multi-line decorator
         j -= 1
+    bare = code_only(lines)  # brackets inside comments and multi-line strings do not open or close anything
     depth, quote, seen = 0, None, False
     for k in range(i, len(lines)):
-        change, quote, code = scan(lines[k], quote)
+        change, quote, code = scan(bare[k], quote)
         depth += change
         seen = seen or any(c in OPEN for c in code)
         if depth > 0 or quote:
             continue
         if code.endswith(":"):
             end = k + 1
-            while end < len(lines) and (not lines[end].strip() or indent(lines[end]) > base):
+            while end < len(lines) and (not bare[end].strip() or indent(lines[end]) > base):
                 end += 1
             while end > k + 1 and not lines[end - 1].strip():
                 end -= 1
             return lines[start:end]
         if "{" not in code and not code.rstrip().endswith((";", ",")):
             n = k + 1
-            while n < len(lines) and not lines[n].strip():
+            while n < len(lines) and not bare[n].strip():
                 n += 1
-            if n < len(lines) and lines[n].strip().startswith("{"):
+            if n < len(lines) and bare[n].strip().startswith("{"):
                 continue  # the body opens on the next line, as in C# or Allman-style Java
         return lines[start:k + 1] if seen and depth == 0 else None
     return None
@@ -410,6 +448,26 @@ def check_test(t, label, ctx):
                        f"(line {', '.join(str(d + 1) for d in decls)})")
         else:
             found[side] = (lines, [n - 1])
+    if change in ("changed", "relevant") and len(found.get("head", (None, []))[1]) == 1 \
+            and len(found.get("base", (None, []))[1]) == 1:
+        h, b = found["head"][1][0], found["base"][1][0]
+        kept = line_map(found["head"][0], found["base"][0]).get(h)
+        if kept not in declarations(found["base"][0], title):
+            kept = None
+        if titles["oldTitle"] != title:
+            # A rename changes the declaration line, so neither declaration survives unchanged.
+            back = line_map(found["base"][0], found["head"][0]).get(b)
+            if back not in declarations(found["head"][0], titles["oldTitle"]):
+                back = None
+            if kept is not None:
+                bad.append(f"test {title!r} at head line {h + 1} is unchanged at base line {kept + 1}, "
+                           f"so it was not renamed from {titles['oldTitle']!r}")
+            elif back is not None:
+                bad.append(f"test {titles['oldTitle']!r} at base line {b + 1} is still at head line {back + 1}, "
+                           f"so {title!r} was not renamed from it")
+        elif kept is not None and kept != b:
+            bad.append(f"baseLine {b + 1} of {files['base'][0]} is not the base occurrence of {title!r}: "
+                       f"head line {h + 1} is unchanged at base line {kept + 1}")
     if change in ("new", "removed"):
         # The cited test must be the one the PR adds or deletes: it has no unchanged counterpart at the other
         # revision, even when a test with the same title survives in another suite.
@@ -640,15 +698,26 @@ def assemble(snapshot, authored, thread_id=None):
     head_src = snapshot.get("head_source", {})
     base_src = snapshot.get("base_source", {})
 
-    groups = authored.get("groups") or []
-    steps = authored.get("steps") or []
+    groups, steps = [], []
+    for key, kept in (("groups", groups), ("steps", steps)):
+        raw = authored.get(key) or []
+        if not isinstance(raw, list):
+            problems.append(f"{key} must be a list")
+            raw = []
+        for i, x in enumerate(raw):
+            if isinstance(x, dict):
+                kept.append(x)
+            else:
+                problems.append(f"{key} entry {i + 1} must be an object")
     if not steps:
         problems.append("authored.steps is empty: every review needs at least one step")
     group_ids = [g.get("id") for g in groups]
-    if len(group_ids) != len(set(group_ids)):
+    named = [x for x in group_ids if isinstance(x, str)]
+    if len(named) != len(set(named)):
         problems.append("group ids must be unique")
     step_ids = [s.get("id") for s in steps]
-    if len(step_ids) != len(set(step_ids)) or not all(isinstance(x, str) and STEP_ID.fullmatch(x) for x in step_ids):
+    named = [x for x in step_ids if isinstance(x, str)]
+    if len(named) != len(step_ids) or len(named) != len(set(named)) or not all(STEP_ID.fullmatch(x) for x in named):
         problems.append("step ids must be unique, 1 to 80 characters of letters, digits, '-', '_' or '.', "
                         "starting with a letter or digit")
     for x in step_ids:
@@ -670,13 +739,16 @@ def assemble(snapshot, authored, thread_id=None):
             "why": as_text(g.get("why")),
             "uses": text_list(g.get("uses"), f"group {g.get('id')!r} uses", problems),
         })
-    glabel = {g["id"]: g["label"] for g in out_groups}
+    glabel = {g["id"]: g["label"] for g in out_groups if isinstance(g["id"], str)}
     counters = collections.Counter()
     loose = 0
     out_steps, by_id = [], {}
     for s in steps:
         gid = s.get("group")
-        if gid is not None and gid not in glabel:
+        if gid is not None and not isinstance(gid, str):
+            problems.append(f"step {s.get('id')!r}: group must be a group id as text")
+            gid = None
+        elif gid is not None and gid not in glabel:
             problems.append(f"step {s.get('id')!r} names unknown group {gid!r}")
         if s.get("label") is not None and not as_text(s["label"]):
             problems.append(f"step {s.get('id')!r}: label must be text")
@@ -705,7 +777,8 @@ def assemble(snapshot, authored, thread_id=None):
             "serves": serves, "verdict": verdict, "blocks": [],
         }
         out_steps.append(item)
-        by_id[item["id"]] = item
+        if isinstance(item["id"], str):
+            by_id[item["id"]] = item
     if groups and any(s.get("group") is None for s in steps):
         problems.append("when groups are used, every step must name its group")
     for g in out_groups:
@@ -715,10 +788,18 @@ def assemble(snapshot, authored, thread_id=None):
         if not any(s["group"] == g["id"] for s in out_steps):
             problems.append(f"group {g['id']!r} has no steps")
 
-    ownership = authored.get("ownership") or []
-    for e in ownership:
-        if e.get("step") not in by_id:
+    raw_ownership = authored.get("ownership") or []
+    if not isinstance(raw_ownership, list):
+        problems.append("ownership must be a list")
+        raw_ownership = []
+    ownership = []
+    for e in raw_ownership:
+        if not (isinstance(e, dict) and isinstance(e.get("step"), str)):
+            problems.append(f"ownership entry {e!r} must be an object naming its step as text")
+            continue
+        if e["step"] not in by_id:
             problems.append(f"ownership entry {e} names unknown step")
+        ownership.append(e)
     generated = authored.get("generated") or []
     non_text = authored.get("nonText") or []
     kinds = authored.get("kinds") or {}
@@ -781,7 +862,7 @@ def assemble(snapshot, authored, thread_id=None):
             nt = nt_entries[0]
             if nt.get("kind") not in NON_TEXT_KINDS:
                 problems.append(f"{path}: nonText kind must be one of {sorted(NON_TEXT_KINDS)}")
-            if nt.get("step") not in by_id:
+            if not isinstance(nt.get("step"), str) or nt["step"] not in by_id:
                 problems.append(f"{path}: nonText entry names unknown step")
                 continue
             if not str(nt.get("summary", "")).strip():
@@ -949,10 +1030,31 @@ def assemble(snapshot, authored, thread_id=None):
         if not s["blocks"]:
             problems.append(f"step {s['id']!r} shows no changes; every step needs at least one change")
 
-    purpose = authored.get("purpose") or {}
-    for key in ("heading", "summary"):
-        if not purpose.get(key):
-            problems.append(f"purpose.{key} is required")
+    purpose = authored.get("purpose")
+    if not isinstance(purpose, dict):
+        problems.append("purpose must be an object")
+        purpose = {}
+    if not as_text(purpose.get("heading")):
+        problems.append("purpose.heading is required, as text")
+    if purpose.get("summary") in (None, []):
+        problems.append("purpose.summary is required, as a list of text")
+    out_purpose = {
+        "heading": as_text(purpose.get("heading")),
+        "summary": text_list(purpose.get("summary"), "purpose.summary", problems),
+        "should": text_list(purpose.get("should"), "purpose.should", problems),
+        "shouldNot": text_list(purpose.get("shouldNot"), "purpose.shouldNot", problems),
+        "quote": as_text(purpose.get("quote")),
+        "answered": [],
+    }
+    if purpose.get("quote") is not None and not isinstance(purpose["quote"], str):
+        problems.append("purpose.quote must be text")
+    answered = purpose.get("answered")
+    if answered is not None:
+        if isinstance(answered, list) and all(isinstance(x, dict) and as_text(x.get("q")) and as_text(x.get("a"))
+                                              for x in answered):
+            out_purpose["answered"] = [{"q": as_text(x["q"]), "a": as_text(x["a"])} for x in answered]
+        else:
+            problems.append('purpose.answered must be a list of {"q": ..., "a": ...}')
     # Diagrams and reviewer notes are no longer part of a reviewbook; refuse them rather than drop them silently.
     if "reviewerNotes" in purpose:
         problems.append("purpose.reviewerNotes is not read; remove it")
@@ -1025,12 +1127,7 @@ def assemble(snapshot, authored, thread_id=None):
             "headline": authored.get("headline") or pr["title"], "dek": authored.get("dek", ""),
             "related": [{"label": str(r.get("label", "")), "url": str(r.get("url", ""))} for r in authored.get("related") or [] if r.get("url")],
         },
-        "purpose": {
-            "heading": purpose.get("heading", ""), "summary": purpose.get("summary", []),
-            "should": purpose.get("should", []), "shouldNot": purpose.get("shouldNot", []),
-            "quote": purpose.get("quote", ""), "answered": purpose.get("answered", []),
-            "description": pr.get("body") or "",
-        },
+        "purpose": {**out_purpose, "description": pr.get("body") or ""},
         "groups": out_groups,
         "steps": out_steps,
         "files": ledger,
