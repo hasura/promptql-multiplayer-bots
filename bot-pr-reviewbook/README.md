@@ -11,11 +11,12 @@ The screenshot shows the bundled sample, `acme/notes-service#42`, a fictional pu
 ## 1. What you get
 
 1. **Purpose first.** What the PR should and should not do, questions its description already answers, and points for the reviewer to decide.
-2. **Changes in understanding order.** Steps, optionally grouped. Each opens with the problem it solves, links to the steps it builds on or serves, shows the exact diff with line notes, and ends with what was tested, the result and its limits.
-3. **Diagrams where they help.** Boxes mark new, changed, removed or unchanged parts and link to the steps that implement them.
-4. **Comments everywhere.** A + on every code line (diff or complete file, original or PR version), every diagram box and arrow, every step and finding. Comments keep the exact file, line, code and revision. Send posts the open ones to the bot's chat; nothing goes to GitHub.
-5. **Nothing left out.** A file ledger reconciled with GitHub. Every added and removed line belongs to one step, and every line number is checked against the real files. Generated files stay in the review, labelled with how the bot verified them. Changes with no text diff are listed and flagged if they could not be inspected.
-6. **Reviewer state.** Mark steps reviewed, switch light and dark themes, and keep both across visits. Marks made on an earlier revision are flagged.
+2. **Changes in understanding order.** Steps, optionally grouped. Each opens with the problem it solves, links to the steps it builds on or serves, shows the exact diff, and ends with what was tested, the result and its limits.
+3. **Every file and function explained.** Each file opens with a bold one-line summary and numbered points on what changed. Each new, changed or removed function, type or setting gets a note under its code: what it does, how it behaved before and how it behaves now, or why it was removed. Function notes carry a collapsed test report listing new, changed, removed and relevant existing tests, each with its scenario, expected output and recorded result. The file's title bar stays visible while you scroll its code.
+4. **Diagrams where they help.** Boxes mark new, changed, removed or unchanged parts and link to the steps that implement them.
+5. **Comments everywhere.** A + on every code line (diff or complete file, original or PR version), every diagram box and arrow, every step, finding, file explanation and function note. Comments keep the exact file, line, code and revision. Send posts the open ones to the bot's chat; nothing goes to GitHub.
+6. **Nothing left out.** A file ledger reconciled with GitHub. Every added and removed line belongs to one step, and every line number is checked against the real files. Generated files stay in the review, labelled with how the bot verified them. Changes with no text diff are listed and flagged if they could not be inspected.
+7. **Reviewer state.** Mark steps, file explanations and function notes reviewed, switch light and dark themes, and keep both across visits. Marks made on an earlier revision are flagged.
 
 The page is a static artifact built with PromptQL's `ui-build`, so it needs no VM to view. Building it uses a VM for the scripts.
 
@@ -66,7 +67,7 @@ Follow [BUILD_GUIDE.md](BUILD_GUIDE.md) and [CONTENT_FORMAT.md](CONTENT_FORMAT.m
 python3 /workspace/reviewbook-kit/bot-pr-reviewbook/tools/assemble.py --snapshot snapshot.json --authored authored.json --out content.json --report coverage.json
 ```
 
-It prints every problem and exits non-zero while any changed line is unassigned or assigned twice, any line number or text differs from GitHub, a file is missing, an explanation is absent, a removed line of code, test or configuration has no note saying why, generated output is marked verified without evidence, or a diagram points at nothing. Fix `authored.json` and rerun. When it passes, store the content on this bot:
+It prints every problem and exits non-zero while any changed line is unassigned or assigned twice, any line number or text differs from GitHub, a file is missing, a summary is absent, an item or test case is incomplete or points at lines or tests that do not exist, a removed line of code, test or configuration is not explained by an item, generated output is marked verified without evidence, or a diagram points at nothing. Fix `authored.json` and rerun. When it passes, store the content on this bot:
 
 ```sh
 python3 /workspace/reviewbook-kit/bot-pr-reviewbook/tools/assemble.py --snapshot snapshot.json --authored authored.json --out content.json --upload
@@ -94,7 +95,7 @@ If the pull request gets new commits, fetch again and refresh the review. Commen
 
 - [BOT.md](BOT.md): the instructions the bot follows.
 - [PROMPT.md](PROMPT.md): the starting prompt.
-- [BUILD_GUIDE.md](BUILD_GUIDE.md): how to review: why-first explanations, structure, coverage, generated changes, evidence.
+- [BUILD_GUIDE.md](BUILD_GUIDE.md): how to review: why-first explanations, how to explain files, functions and tests, structure, coverage, generated changes, evidence.
 - [CONTENT_FORMAT.md](CONTENT_FORMAT.md): the `authored.json` format and the artifacts.
 - [tools/fetch_pr.py](tools/fetch_pr.py): fetches the pull request, its files and diffs.
 - [tools/assemble.py](tools/assemble.py): checks coverage and builds the content.

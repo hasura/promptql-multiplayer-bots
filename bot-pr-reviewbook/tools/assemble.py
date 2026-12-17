@@ -12,9 +12,10 @@ Output:
 The command exits non-zero and lists every problem when a check fails. Checks:
 every changed file is accounted for; every added and removed line belongs to
 exactly one step; displayed line numbers and text match the real base and head
-files; implementation blocks are explained; removed executable lines carry a
-removal note; generated and non-text changes are labelled; diagrams reference
-real steps. With --upload, the content is stored as the `reviewbook_content`
+files; every block has a summary; items name real, displayed lines and carry
+the text their status needs; removed executable lines are explained by a
+removed or changed item; test cases are complete and point at real tests;
+generated and non-text changes are labelled; diagrams reference real steps. With --upload, the content is stored as the `reviewbook_content`
 artifact and empty reviewer-state/comment artifacts are created if missing.
 
 Python standard library only.
@@ -34,8 +35,13 @@ HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 NODE_STATUSES = {"new", "changed", "removed", "same"}
 GENERATED_STATUSES = {"verified", "partly", "unverified"}
 NON_TEXT_KINDS = {"binary", "mode", "symlink", "submodule", "other"}
-# Removed lines in these kinds of file need a note saying why they were removed.
+# Removed lines in these kinds of file must be explained by a removed or changed item.
 REMOVAL_NOTE_KINDS = {"Code", "Test", "Configuration"}
+ITEM_STATUSES = {"new", "changed", "removed"}
+ITEM_KINDS = {"function", "method", "component", "hook", "class", "constant", "variable", "type",
+              "test", "sql", "graphql", "setting", "other"}
+TEST_CHANGES = {"new", "changed", "removed", "relevant"}
+TEST_RESULTS = {"pass", "fail"}
 TRIVIAL_REMOVAL = re.compile(
     r"^\s*($|//|#|/\*|\*|--|<!--|[}\])]+[;,]?\s*$|import\s|from\s+\S+\s+import\s|export\s+\{)"
 )
@@ -118,6 +124,134 @@ def match_entry(entries, path):
 
 def in_ranges(n, ranges):
     return any(a <= n <= b for a, b in ranges)
+
+
+def text(value):
+    return str(value or "").strip()
+
+
+def check_test(t, label, ctx):
+    """Problems with one test case in an item's test report."""
+    bad = []
+    if not isinstance(t, dict):
+        return [f"{label}: each test case must be an object"]
+    change = t.get("change")
+    if change not in TEST_CHANGES:
+        bad.append(f"change must be one of {sorted(TEST_CHANGES)}")
+    for key in ("test", "file", "scenario", "output"):
+        if not text(t.get(key)):
+            bad.append(f"needs {key}")
+    if change == "changed":
+        before = t.get("before") if isinstance(t.get("before"), dict) else {}
+        if not (text(before.get("scenario")) and text(before.get("output"))):
+            bad.append("a changed test needs before.scenario and before.output")
+        if not text(t.get("whatChanged")):
+            bad.append("a changed test needs whatChanged")
+    if change == "relevant" and not text(t.get("why")):
+        bad.append("a relevant existing test needs why")
+    if change == "removed":
+        if t.get("result") is not None:
+            bad.append("a removed test has no result")
+    elif t.get("result") is not None and t.get("result") not in TEST_RESULTS:
+        bad.append("result must be pass, fail or null")
+    if "direct" in t and not isinstance(t["direct"], bool):
+        bad.append("direct must be true or false")
+    path = text(t.get("file"))
+    if path and change in ("new", "changed", "removed") and path not in ctx["changed"]:
+        bad.append(f"a {change} test must be in a file this PR changes, and {path} is not")
+    head = split_lines(ctx["head"].get(path)) if path else None
+    base = split_lines(ctx["base"].get(ctx["prev"].get(path, path))) if path else None
+    title = text(t.get("test"))
+    where = base if change == "removed" else head
+    if title and where is not None and not any(title in line for line in where):
+        bad.append(f"test {title!r} is not in {path} at {'the base' if change == 'removed' else 'the head'}")
+    old_title = text(t.get("oldTitle")) if change == "changed" else ""
+    if old_title and base is not None and not any(old_title in line for line in base):
+        bad.append(f"old title {old_title!r} is not in {path} at the base")
+    for key, lines in (("line", head), ("baseLine", base)):
+        n = t.get(key)
+        if n is None:
+            continue
+        if not isinstance(n, int) or n < 1 or (lines is not None and n > len(lines)):
+            bad.append(f"{key} {n!r} is not a line in {path}")
+    return [f"{label}: {b}" for b in bad]
+
+
+def build_items(raw_items, display, base_lines, where, ctx, problems):
+    """Validate the items of one block and anchor each under its last displayed line."""
+    out = []
+    for i, it in enumerate(raw_items or []):
+        if not isinstance(it, dict):
+            problems.append(f"{where}: item {i + 1} must be an object")
+            continue
+        label = f"{where}: item {i + 1} ({text(it.get('name')) or 'unnamed'})"
+        bad = []
+        status = it.get("status")
+        if status not in ITEM_STATUSES:
+            bad.append(f"status must be one of {sorted(ITEM_STATUSES)}")
+        side = "old" if status == "removed" else "new"
+        if it.get("side", side) != side:
+            bad.append("a removed item points at old lines; a new or changed item points at new lines")
+        if it.get("kind") not in ITEM_KINDS:
+            bad.append(f"kind must be one of {sorted(ITEM_KINDS)}")
+        for key in ("name", "text"):
+            if not text(it.get(key)):
+                bad.append(f"needs {key}")
+        start, end = it.get("start"), it.get("end", it.get("start"))
+        hit = []
+        if not (isinstance(start, int) and isinstance(end, int) and 0 < start <= end):
+            bad.append("start and end must be line numbers with start <= end")
+        else:
+            hit = [r for r in display if r.get(side) is not None and start <= r[side] <= end]
+            if not hit:
+                bad.append(f"{side} lines {start}-{end} are not shown in this block")
+        if status == "changed" and not (text(it.get("before")) and text(it.get("now"))):
+            bad.append("a changed item needs before and now")
+        if status == "removed" and not text(it.get("whyRemoved")):
+            bad.append("a removed item needs whyRemoved")
+        old_start, old_end = it.get("oldStart"), it.get("oldEnd", it.get("oldStart"))
+        if old_start is not None:
+            if status != "changed":
+                bad.append("only a changed item has oldStart and oldEnd")
+            elif not (isinstance(old_start, int) and isinstance(old_end, int) and 0 < old_start <= old_end):
+                bad.append("oldStart and oldEnd must be line numbers with oldStart <= oldEnd")
+            elif base_lines is not None and old_end > len(base_lines):
+                bad.append(f"oldEnd {old_end} is past the end of the base file")
+        tests = it.get("tests")
+        if tests is not None and not isinstance(tests, list):
+            bad.append("tests must be a list")
+            tests = None
+        hidden = it.get("testsHidden", 0)
+        if not isinstance(hidden, int) or hidden < 0:
+            bad.append("testsHidden must be a whole number")
+        if bad:
+            problems.extend(f"{label}: {b}" for b in bad)
+            continue
+        for j, t in enumerate(tests or []):
+            problems.extend(check_test(t, f"{label} test {j + 1}", ctx))
+        item = {"side": side, "start": start, "end": end, "after": max(r[side] for r in hit),
+                "kind": it["kind"], "name": it["name"], "status": status, "text": it["text"]}
+        if status == "changed":
+            item.update(before=it["before"], now=it["now"])
+            if old_start is not None:
+                item.update(oldStart=old_start, oldEnd=old_end)
+        if status == "removed":
+            item["whyRemoved"] = it["whyRemoved"]
+        if tests is not None:
+            item["tests"] = tests
+            item["testsHidden"] = hidden
+        out.append(item)
+    return out
+
+
+def explains(items, n):
+    """Whether a removed base line n is explained by a removed item or a changed item's old range."""
+    for it in items:
+        if it["status"] == "removed" and it["start"] <= n <= it["end"]:
+            return True
+        if it["status"] == "changed" and it.get("oldStart") and it["oldStart"] <= n <= it["oldEnd"]:
+            return True
+    return False
 
 
 def assemble(snapshot, authored, thread_id=None):
@@ -208,6 +342,15 @@ def assemble(snapshot, authored, thread_id=None):
     kinds = authored.get("kinds") or {}
     explanations = {(x.get("step"), x.get("file")): x for x in authored.get("explanations") or []}
     used_explanations = set()
+    for (step_id, path), x in explanations.items():
+        if "explanation" in x or "notes" in x:
+            problems.append(f"explanation for {path} in step {step_id}: use summary, points and items; "
+                            "explanation and notes are not read")
+        if not isinstance(x.get("points", []), list) or not all(text(p) for p in x.get("points", [])):
+            problems.append(f"explanation for {path} in step {step_id}: points must be a list of non-empty strings")
+    test_ctx = {"head": head_src, "base": base_src,
+                "changed": {f["filename"] for f in snapshot.get("files") or []},
+                "prev": {f["filename"]: f["previous_filename"] for f in snapshot.get("files") or [] if f.get("previous_filename")}}
 
     ledger, coverage, serial = [], [], 0
     listed = snapshot.get("files") or []
@@ -253,7 +396,7 @@ def assemble(snapshot, authored, thread_id=None):
             block = {"id": f"block-{serial}", "file": path, "previous": f.get("previous_filename"), "status": status,
                      "add": f.get("additions", 0), "del": f.get("deletions", 0), "support": True, "kind": "Non-text",
                      "rows": [], "url": file_url, "contextStart": 0, "contextEnd": 0,
-                     "explanation": nt.get("summary", ""), "notes": [], "nonText": info, "generated": gen_out}
+                     "summary": nt.get("summary", ""), "points": [], "items": [], "nonText": info, "generated": gen_out}
             by_id[nt["step"]]["blocks"].append(block)
             ledger.append({"path": path, "previous": f.get("previous_filename"), "status": status,
                            "add": f.get("additions", 0), "del": f.get("deletions", 0), "owners": [nt["step"]],
@@ -364,26 +507,21 @@ def assemble(snapshot, authored, thread_id=None):
             exp = explanations.get((own, path))
             if exp:
                 used_explanations.add((own, path))
+            where = f"{path} in step {own}"
+            exp = exp or {}
+            items = build_items(exp.get("items"), display, before, where, test_ctx, problems)
+            points = [p for p in exp.get("points", []) if isinstance(p, str)] if isinstance(exp.get("points", []), list) else []
             block = {"id": f"block-{serial}", "file": path, "previous": f.get("previous_filename"), "status": status,
                      "add": add, "del": delete, "support": support, "kind": block_kind, "rows": display, "url": file_url,
-                     "contextStart": start, "contextEnd": end, "explanation": (exp or {}).get("explanation", ""),
-                     "notes": [], "generated": gen_out, "nonText": None}
-            if not block["explanation"].strip() and not gen and hunks:
-                problems.append(f"{path} in step {own}: needs an explanation of what this code does")
-            for note in (exp or {}).get("notes", []):
-                side = note.get("side", "new")
-                start_n, end_n = note.get("start"), note.get("end", note.get("start"))
-                hit = [r for r in display if r.get(side) is not None and isinstance(start_n, int) and start_n <= r[side] <= end_n]
-                if not hit or side not in ("old", "new") or not str(note.get("title", "")).strip() or not str(note.get("text", "")).strip():
-                    problems.append(f"{path} in step {own}: note {side} {start_n}-{end_n} needs a title, text and lines shown in this block")
-                    continue
-                block["notes"].append({"side": side, "start": start_n, "end": end_n, "after": max(r[side] for r in hit),
-                                       "title": note["title"], "text": note["text"]})
+                     "contextStart": start, "contextEnd": end, "summary": text(exp.get("summary")),
+                     "points": points, "items": items, "generated": gen_out, "nonText": None}
+            if not block["summary"] and not gen and hunks:
+                problems.append(f"{where}: needs a summary of what this file does")
             if block_kind in REMOVAL_NOTE_KINDS:
                 for r in owned:
-                    if r["kind"] == "del" and not TRIVIAL_REMOVAL.match(r["text"]):
-                        if not any(n["side"] == "old" and n["start"] <= r["old"] <= n["end"] for n in block["notes"]):
-                            problems.append(f"{path}: removed line {r['old']} (step {own}) needs a removal note saying why it was removed")
+                    if r["kind"] == "del" and not TRIVIAL_REMOVAL.match(r["text"]) and not explains(items, r["old"]):
+                        problems.append(f"{path}: removed line {r['old']} (step {own}) needs a removed item with "
+                                        "whyRemoved, or a changed item whose oldStart-oldEnd covers it")
             by_id[own]["blocks"].append(block)
             coverage.append({"file": path, "step": own, "block": block["id"], "add": add, "del": delete,
                              "keys": [("R" + str(r["new"])) if r["kind"] == "add" else ("L" + str(r["old"])) for r in owned]})
@@ -471,7 +609,7 @@ def assemble(snapshot, authored, thread_id=None):
     }
     text_paths = [f["path"] for f in ledger if f["nonText"] is None]
     content = {
-        "format": 1,
+        "format": 2,
         "meta": {
             "repo": repo, "number": pr["number"], "title": pr["title"], "url": pr["html_url"],
             "head": head, "base": base, "headRef": pr["head"].get("ref"), "baseRef": pr["base"].get("ref"),

@@ -2,25 +2,47 @@ import { createContext, useContext, useState, useEffect, useMemo, useRef } from 
 import type { MouseEvent, FocusEvent, ReactElement } from 'react'
 import './App.css'
 import { usePromptQlArtifact, usePromptQlExecuteProgram } from './promptQlHostHooks'
-
 const CONTENT = 'reviewbook_content'
 const STATE = 'reviewbook_state'
 const COMMENTS = 'reviewbook_comments'
 const ACTIONS = 'reviewbook_actions.py'
-
 interface DiffRow {
   kind: string
   old?: number | null
   new?: number | null
   text: string
 }
-interface CodeNote {
+interface Item {
   side: 'old' | 'new'
   start: number
   end: number
   after: number
-  title: string
+  kind: string
+  name: string
+  status: 'new' | 'changed' | 'removed'
   text: string
+  before?: string
+  now?: string
+  oldStart?: number
+  oldEnd?: number
+  whyRemoved?: string
+  tests?: TestCase[]
+  testsHidden?: number
+}
+interface TestCase {
+  test: string
+  file: string
+  line?: number | null
+  direct?: boolean
+  scenario: string
+  output: string
+  result?: string | null
+  change: 'new' | 'changed' | 'removed' | 'relevant'
+  before?: { scenario: string; output: string }
+  whatChanged?: string
+  why?: string
+  oldTitle?: string | null
+  baseLine?: number | null
 }
 interface Generated {
   status: string
@@ -50,8 +72,9 @@ interface Block {
   url: string
   contextStart: number
   contextEnd: number
-  explanation: string
-  notes: CodeNote[]
+  summary: string
+  points: string[]
+  items: Item[]
   generated?: Generated | null
   nonText?: NonText | null
 }
@@ -192,7 +215,6 @@ interface State {
   viewed: Record<string, boolean>
   head?: string
 }
-
 const DataCtx = createContext<Content | null>(null)
 function useData() {
   const d = useContext(DataCtx)
@@ -203,8 +225,29 @@ const Ctx = createContext<{
   comments: Comment[]
   busy: boolean
   op: (kind: string, c: Comment | string) => Promise<boolean>
-}>({ comments: [], busy: false, op: async () => false })
-
+  viewed: Record<string, boolean>
+  saving: boolean
+  toggleViewed: (id: string) => void
+}>({ comments: [], busy: false, op: async () => false, viewed: {}, saving: false, toggleViewed: () => {} })
+function BoxActions({ anchor, label, reviewId }: { anchor: string; label: string; reviewId: string }) {
+  const r = useContext(Ctx)
+  const done = !!r.viewed[reviewId]
+  return (
+    <div className="box-actions">
+      <button
+        type="button"
+        className={'box-reviewed ' + (done ? 'is-on' : '')}
+        disabled={r.saving}
+        aria-pressed={done}
+        title={done ? 'Click to undo' : 'Mark this explanation as reviewed'}
+        onClick={() => r.toggleViewed(reviewId)}
+      >
+        {done ? '✓ Reviewed' : 'Mark reviewed'}
+      </button>
+      <Thread anchor={anchor} label={label} />
+    </div>
+  )
+}
 const GENERATED_LABEL: Record<string, string> = {
   verified: 'Generated · verified by bot',
   partly: 'Generated · partly verified',
@@ -225,7 +268,6 @@ const FILE_STATUS: Record<string, string> = {
   changed: 'Changed',
   unchanged: 'Unchanged',
 }
-
 function Thread({
   anchor,
   label,
@@ -420,20 +462,273 @@ function GeneratedPanel({ g }: { g: Generated }) {
     </div>
   )
 }
+function Inline({ text }: { text: string }) {
+  const parts = text.split('`')
+  return <>{parts.map((p, i) => (i % 2 === 1 ? <code key={i}>{p}</code> : <span key={i}>{p}</span>))}</>
+}
+const KIND_LABEL: Record<string, string> = {
+  function: 'Function',
+  method: 'Method',
+  component: 'Component',
+  hook: 'Hook',
+  class: 'Class',
+  constant: 'Constant',
+  variable: 'Variable',
+  type: 'Type',
+  test: 'Test',
+  sql: 'SQL',
+  graphql: 'GraphQL operation',
+  other: 'Definition',
+}
+const TEST_GROUPS: { key: string; label: string; hint: string }[] = [
+  { key: 'changed', label: 'Changed tests', hint: 'Tests this PR edits, shown before and after the change.' },
+  { key: 'removed', label: 'Removed tests', hint: 'Tests this PR deletes, with what they used to check.' },
+  { key: 'new', label: 'New tests', hint: 'Tests this PR adds.' },
+  {
+    key: 'relevant',
+    label: 'Relevant existing tests',
+    hint: 'Tests this PR does not touch that still check behaviour the PR changes.',
+  },
+]
+function TestLink({
+  t,
+  rev,
+  line,
+  title,
+}: {
+  t: TestCase
+  rev: string
+  line?: number | null
+  title: string
+}) {
+  const d = useData()
+  return (
+    <a
+      target="_blank"
+      rel="noreferrer"
+      title={title}
+      href={'https://github.com/' + d.meta.repo + '/blob/' + rev + '/' + t.file + (line ? '#L' + line : '')}
+    >
+      <code>
+        {t.file.split('/').pop()}
+        {line ? ':' + line : ''}
+      </code>{' '}
+      ↗
+    </a>
+  )
+}
+function TestCaseView({ t }: { t: TestCase }) {
+  const d = useData()
+  const ch = t.change
+  const rows = (sc: string, out: string, outLabel = 'Function output') => (
+    <>
+      <div className="test-row">
+        <span className="test-label">Scenario</span>
+        <p>
+          <Inline text={sc} />
+        </p>
+      </div>
+      <div className="test-row">
+        <span className="test-label">{outLabel}</span>
+        <p>
+          <Inline text={out} />
+        </p>
+      </div>
+    </>
+  )
+  return (
+    <li className={'test-case test-' + ch}>
+      <div className="test-meta">
+        <span className={'test-badge ch-' + ch}>
+          {ch === 'relevant' ? 'Existing' : ch[0].toUpperCase() + ch.slice(1)}
+        </span>
+        {ch !== 'removed' && t.result === 'pass' && <span className="test-badge pass">Passed</span>}
+        {ch !== 'removed' && t.result === 'fail' && <span className="test-badge fail">Failed</span>}
+        {ch !== 'removed' && !t.result && <span className="test-badge none">No recorded result</span>}
+        {t.direct === false && (
+          <span className="test-badge indirect" title="The test calls another function that uses this one">
+            Indirect
+          </span>
+        )}
+        <span className="test-title">“{t.test}”</span>
+        {ch === 'removed' ? (
+          <TestLink t={t} rev={d.meta.base} line={t.baseLine} title="Test as it was before this PR" />
+        ) : (
+          <TestLink t={t} rev={d.meta.head} line={t.line} title="Test in this PR" />
+        )}
+      </div>
+      {ch === 'changed' && t.before ? (
+        <>
+          {t.whatChanged && (
+            <p className="test-what-changed">
+              <Inline text={t.whatChanged} />
+            </p>
+          )}
+          <div className="test-ba">
+            <div className="test-before">
+              <span className="sub-label">
+                Before this PR{t.oldTitle ? ' · named “' + t.oldTitle + '”' : ''}{' '}
+                <TestLink t={t} rev={d.meta.base} line={t.baseLine} title="Test before this PR" />
+              </span>
+              {rows(t.before.scenario, t.before.output)}
+            </div>
+            <div className="test-after">
+              <span className="sub-label">Now</span>
+              {rows(t.scenario, t.output)}
+            </div>
+          </div>
+        </>
+      ) : ch === 'removed' ? (
+        rows(t.scenario, t.output, 'What it checked')
+      ) : (
+        rows(t.scenario, t.output)
+      )}
+      {ch === 'relevant' && t.why && (
+        <p className="test-why">
+          <b>Why it is relevant:</b> <Inline text={t.why} />
+        </p>
+      )}
+    </li>
+  )
+}
+function TestReport({ tests, hidden = 0 }: { tests: TestCase[]; hidden?: number }) {
+  const skipped =
+    hidden > 0
+      ? hidden +
+        ' existing test' +
+        (hidden === 1 ? '' : 's') +
+        ' that this PR does not touch and that do not check the changed behaviour ' +
+        (hidden === 1 ? 'is' : 'are') +
+        ' left out.'
+      : ''
+  if (tests.length === 0)
+    return (
+      <div className="item-tests item-tests-none">
+        <span className="sub-label">How this is tested</span>
+        <p>
+          {hidden > 0
+            ? 'No new, changed, removed or relevant test covers this. ' + skipped
+            : 'No test in the codebase exercises this.'}
+        </p>
+      </div>
+    )
+  const live = tests.filter(t => t.change !== 'removed')
+  const passed = live.filter(t => t.result === 'pass').length
+  const failed = live.filter(t => t.result === 'fail').length
+  const counts = TEST_GROUPS.map(g => [g, tests.filter(t => t.change === g.key).length] as const).filter(
+    ([, n]) => n > 0,
+  )
+  const status =
+    live.length && passed === live.length ? ' · all passed' : failed ? ' · ' + failed + ' failed' : ''
+  return (
+    <details className="item-tests">
+      <summary>
+        <span>
+          How this is tested ·{' '}
+          {counts.map(([g, n]) => n + ' ' + (g.key === 'relevant' ? 'relevant' : g.key)).join(' · ')}
+          {status}
+        </span>
+      </summary>
+      {TEST_GROUPS.map(g => {
+        const list = tests.filter(t => t.change === g.key)
+        if (!list.length) return null
+        return (
+          <div className={'test-group test-group-' + g.key} key={g.key}>
+            <div className="test-group-head">
+              <b>
+                {g.label} · {list.length}
+              </b>
+              <span>{g.hint}</span>
+            </div>
+            <ol className="test-cases">
+              {list.map((t, i) => (
+                <TestCaseView t={t} key={i} />
+              ))}
+            </ol>
+          </div>
+        )
+      })}
+      {skipped && <p className="fine">{skipped}</p>}
+      <p className="fine">
+        Passed and Failed come from the test run recorded under Verification, at this PR's head revision.
+      </p>
+    </details>
+  )
+}
+function ItemNote({ n, blockId, idx, file }: { n: Item; blockId: string; idx: number; file: string }) {
+  const r = useContext(Ctx)
+  const st = n.status
+  const range =
+    (n.side === 'old' ? 'Old ' : 'New ') +
+    (n.start === n.end ? 'line ' + n.start : 'lines ' + n.start + '–' + n.end)
+  const key = 'item:' + blockId + ':' + idx
+  return (
+    <div
+      className={'item-note item-' + st + (r.viewed[key] ? ' is-reviewed' : '')}
+      id={'item-' + blockId + '-' + idx}
+    >
+      <div className="item-head">
+        <span className={'status-badge status-badge-' + st}>{STATUS_LABEL[st] ?? st}</span>
+        <span className="item-kind">{KIND_LABEL[n.kind ?? ''] ?? n.kind ?? ''}</span>
+        <code className="item-name">{n.name}</code>
+        <span className="note-range">{range}</span>
+      </div>
+      <p>
+        <Inline text={n.text} />
+      </p>
+      {st === 'changed' && (n.before || n.now) && (
+        <div className="item-ba">
+          <div className="item-before">
+            <span className="sub-label">
+              Before this PR
+              {n.oldStart != null &&
+                ' · old ' +
+                  (n.oldStart === n.oldEnd ? 'line ' + n.oldStart : 'lines ' + n.oldStart + '–' + n.oldEnd)}
+            </span>
+            <p>
+              <Inline text={n.before || '—'} />
+            </p>
+          </div>
+          <div className="item-now">
+            <span className="sub-label">Now</span>
+            <p>
+              <Inline text={n.now || '—'} />
+            </p>
+          </div>
+        </div>
+      )}
+      {st === 'removed' && n.whyRemoved && (
+        <div className="item-why">
+          <span className="sub-label">Why it was removed</span>
+          <p>
+            <Inline text={n.whyRemoved} />
+          </p>
+        </div>
+      )}
+      {n.tests && <TestReport tests={n.tests} hidden={n.testsHidden ?? 0} />}
+      <BoxActions
+        anchor={'item-' + blockId + '-' + idx}
+        label={file.split('/').pop() + ' · ' + n.name}
+        reviewId={key}
+      />
+    </div>
+  )
+}
 function Diff({ block }: { block: Block }) {
   const d = useData()
+  const api = useContext(Ctx)
   const [fullSide, setFullSide] = useState<'old' | 'new'>(block.status === 'removed' ? 'old' : 'new')
-  const segments: { rows: DiffRow[]; notes: CodeNote[] }[] = []
+  const segments: { rows: DiffRow[]; items: Item[] }[] = []
   let rows: DiffRow[] = []
   for (const row of block.rows) {
     rows.push(row)
-    const notes = block.notes.filter(n => (n.side === 'old' ? row.old : row.new) === n.after)
-    if (notes.length) {
-      segments.push({ rows, notes })
+    const items = block.items.filter(n => (n.side === 'old' ? row.old : row.new) === n.after)
+    if (items.length) {
+      segments.push({ rows, items })
       rows = []
     }
   }
-  if (rows.length) segments.push({ rows, notes: [] })
+  if (rows.length) segments.push({ rows, items: [] })
   const basePath = block.previous || block.file
   const hasNew = block.file in d.source
   const hasOld = basePath in d.sourceBase
@@ -482,10 +777,29 @@ function Diff({ block }: { block: Block }) {
         </div>
       ) : (
         <>
-          {block.explanation && (
-            <div className="block-explanation">
-              <span className="kicker">What this code does</span>
-              <p>{block.explanation}</p>
+          {block.summary && (
+            <div
+              className={'block-explanation' + (api.viewed['file:' + block.id] ? ' is-reviewed' : '')}
+              id={'file-' + block.id}
+            >
+              <span className="kicker">What this file does</span>
+              <p className="block-summary">
+                <Inline text={block.summary} />
+              </p>
+              {block.points.length > 0 && (
+                <ol className="block-points">
+                  {block.points.map((p, i) => (
+                    <li key={i}>
+                      <Inline text={p} />
+                    </li>
+                  ))}
+                </ol>
+              )}
+              <BoxActions
+                anchor={'file-' + block.id}
+                label={block.file + ' · what this file does'}
+                reviewId={'file:' + block.id}
+              />
             </div>
           )}
           <div className="number-guide">
@@ -512,17 +826,14 @@ function Diff({ block }: { block: Block }) {
                   ),
                 )}
               </div>
-              {segment.notes.map(n => (
-                <div className="code-explanation" key={n.side + '-' + n.start}>
-                  <div>
-                    <span className="note-range">
-                      {n.side === 'old' ? 'Removed · Old' : 'New'}{' '}
-                      {n.start === n.end ? 'line ' + n.start : 'lines ' + n.start + '–' + n.end}
-                    </span>
-                    <h4>{n.title}</h4>
-                  </div>
-                  <p>{n.text}</p>
-                </div>
+              {segment.items.map(n => (
+                <ItemNote
+                  n={n}
+                  blockId={block.id}
+                  idx={block.items.indexOf(n)}
+                  file={block.file}
+                  key={block.items.indexOf(n)}
+                />
               ))}
             </div>
           ))}
@@ -817,6 +1128,13 @@ function diagramOwners(d: Content) {
 function commentOwners(d: Content, owners: Record<string, string>, comment: Comment): string[] {
   const direct = d.steps.find(s => comment.anchor === s.id || comment.anchor === 'finding-' + s.id)
   if (direct) return [direct.id]
+  if (comment.anchor.startsWith('item-') || comment.anchor.startsWith('file-')) {
+    const a = comment.anchor
+    const owner = d.steps.find(s =>
+      s.blocks.some(b => a === 'file-' + b.id || a.startsWith('item-' + b.id + '-')),
+    )
+    return owner ? [owner.id] : []
+  }
   if (comment.anchor.startsWith('dg:')) {
     const id = comment.anchor.slice(3).replace(/:(node|edge):[^:]*$/, '')
     return owners[id] ? [owners[id]] : []
@@ -1228,7 +1546,16 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
   const gen = d.coverage.generated ?? {}
   const genTotal = Object.values(gen).reduce((a, b) => a + b, 0)
   return (
-    <Ctx.Provider value={{ comments, busy: exec.isRunning, op }}>
+    <Ctx.Provider
+      value={{
+        comments,
+        busy: exec.isRunning,
+        op,
+        viewed: state.viewed,
+        saving: persist.isRunning,
+        toggleViewed: id => void save({ ...state, viewed: { ...state.viewed, [id]: !state.viewed[id] } }),
+      }}
+    >
       <div className={'workbook ' + (state.theme === 'dark' ? 'dark' : '')}>
         <main
           className={'main-with-map ' + (mapCollapsed ? 'nav-compact' : '')}
@@ -1586,7 +1913,7 @@ export default function App() {
         <button onClick={() => content.reload()}>Retry</button>
       </div>
     )
-  if (!content.data || content.data.format !== 1)
+  if (!content.data || content.data.format !== 2)
     return (
       <div className="boot">
         This reviewbook content uses an unsupported format. Ask the bot to rebuild it.

@@ -136,6 +136,10 @@ def describe(c, meta):
         lines.append(f"  - Exact line: `{code}`")
         if side == "new" and meta.get("head") and context.get("head") and context["head"] != meta["head"]:
             lines.append("  - Written on an earlier version of the PR")
+    elif str(c.get("anchor", "")).startswith("item-"):
+        lines.append(f"  - On the explanation of a function or object (`{c['anchor']}`)")
+    elif str(c.get("anchor", "")).startswith("file-"):
+        lines.append(f"  - On the 'What this file does' explanation (`{c['anchor']}`)")
     elif str(c.get("anchor", "")).startswith("dg:"):
         lines.append(f"  - On a diagram (`{c['anchor'][3:]}`)")
     return lines

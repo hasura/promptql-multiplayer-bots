@@ -101,17 +101,198 @@
   {"file": "docs/limits.md", "step": "docs"}
  ],
  "explanations": [
-  {"step": "setting", "file": "src/config.py", "explanation": "Settings gains max_upload_bytes. It reads NOTES_MAX_UPLOAD_BYTES as an integer and falls back to 10 MiB.",
-   "notes": [{"side": "new", "start": 6, "end": 6, "title": "Read once, at start-up", "text": "The value is read when the module loads, so changing the variable needs a restart. int() fails loudly on a non-numeric value rather than silently using the default."}]},
-  {"step": "reject", "file": "src/upload.py", "explanation": "Before calling save(), upload() measures the attachment and raises TooLarge if it is larger than the configured limit.",
-   "notes": [{"side": "new", "start": 8, "end": 10, "title": "Compare, then refuse before saving", "text": "Strictly greater than: an attachment exactly at the limit is accepted. Raising here means save() never runs, so nothing is written for a rejected attachment."}]},
-  {"step": "reject", "file": "src/errors.py", "explanation": "A dedicated error type, so the API can map an oversized attachment to HTTP 413 instead of a generic 400 or 500."},
-  {"step": "reject", "file": "tests/test_upload.py", "explanation": "Sets the limit to 4 bytes and sends 5, expecting TooLarge."},
-  {"step": "result-size", "file": "src/upload.py", "explanation": "The success response now includes the number of bytes accepted.",
-   "notes": [{"side": "old", "start": 8, "end": 8, "title": "Why replace the old return?", "text": "The old response held only the path. The replacement keeps the path and adds the size, so existing clients still find the field they use."}]},
-  {"step": "result-size", "file": "tests/test_upload.py", "explanation": "Sets the limit to exactly the attachment size and checks it is saved and its size reported."},
-  {"step": "result-size", "file": "src/generated/api_types.py", "explanation": "The API response type gains bytes, regenerated from the API description."},
-  {"step": "docs", "file": "docs/limits.md", "explanation": "Adds the attachment limit, how to change it and the status code for rejections."}
+  {
+   "step": "setting",
+   "file": "src/config.py",
+   "summary": "Holds the service settings, read from environment variables; this PR adds the attachment size limit.",
+   "points": [
+    "`max_upload_bytes` reads `NOTES_MAX_UPLOAD_BYTES` and turns it into a whole number. Without the variable it is 10 MiB (10,485,760 bytes).",
+    "The value is read once, when the service starts, so changing the variable needs a restart."
+   ],
+   "items": [
+    {
+     "start": 6,
+     "end": 6,
+     "kind": "setting",
+     "name": "Settings.max_upload_bytes",
+     "status": "new",
+     "text": "The largest attachment, in bytes, that `upload()` accepts. A value that is not a number, such as `10MB`, stops the service at start-up instead of quietly using the default.",
+     "tests": [
+      {
+       "change": "new",
+       "test": "test_rejects_upload_over_limit",
+       "file": "tests/test_upload.py",
+       "line": 8,
+       "direct": false,
+       "result": "pass",
+       "scenario": "The limit is set to 4 bytes and `upload(\"u1\", \"big.txt\", b\"12345\")` is called with a 5-byte attachment.",
+       "output": "`upload()` raises `TooLarge`, so nothing is saved."
+      },
+      {
+       "change": "new",
+       "test": "test_accepts_upload_at_limit",
+       "file": "tests/test_upload.py",
+       "line": 14,
+       "direct": false,
+       "result": "pass",
+       "scenario": "The limit is set to 5 bytes, storage points at a temporary folder, and a 5-byte attachment is uploaded.",
+       "output": "The attachment is saved and the result has `bytes: 5`."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "step": "reject",
+   "file": "src/upload.py",
+   "summary": "Receives a note attachment and saves it; this PR makes it refuse an attachment larger than the limit before anything is saved.",
+   "points": [
+    "A new import brings in `TooLarge`, the error raised for an oversized attachment.",
+    "`upload()` compares the attachment size with `settings.max_upload_bytes` before calling `save()`.",
+    "An attachment exactly at the limit is accepted; one byte more is refused."
+   ],
+   "items": [
+    {
+     "start": 7,
+     "end": 11,
+     "kind": "function",
+     "name": "upload",
+     "status": "changed",
+     "text": "Saves one attachment for a user and returns where it was stored. The API calls it for every attachment.",
+     "before": "It passed every attachment straight to `save()`, whatever its size.",
+     "now": "It raises `TooLarge` when the attachment is larger than `settings.max_upload_bytes`. The message names the file, its size and the limit. `save()` runs only when the size is within the limit.",
+     "tests": [
+      {
+       "change": "new",
+       "test": "test_rejects_upload_over_limit",
+       "file": "tests/test_upload.py",
+       "line": 8,
+       "direct": true,
+       "result": "pass",
+       "scenario": "The limit is set to 4 bytes and `upload(\"u1\", \"big.txt\", b\"12345\")` is called with a 5-byte attachment.",
+       "output": "`upload()` raises `TooLarge`, so nothing is saved."
+      },
+      {
+       "change": "new",
+       "test": "test_accepts_upload_at_limit",
+       "file": "tests/test_upload.py",
+       "line": 14,
+       "direct": true,
+       "result": "pass",
+       "scenario": "The limit is set to 5 bytes, storage points at a temporary folder, and a 5-byte attachment is uploaded.",
+       "output": "The attachment is saved and the result has `bytes: 5`."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "step": "reject",
+   "file": "src/errors.py",
+   "summary": "A new file for the service's own error types.",
+   "points": [
+    "It holds one error, `TooLarge`, so the API can tell an oversized attachment apart from other bad input."
+   ],
+   "items": [
+    {
+     "start": 1,
+     "end": 2,
+     "kind": "class",
+     "name": "TooLarge",
+     "status": "new",
+     "text": "The error `upload()` raises for an oversized attachment. It is a kind of `ValueError`, and the API answers it with HTTP 413 (content too large) instead of a generic 400 or 500.",
+     "tests": [
+      {
+       "change": "new",
+       "test": "test_rejects_upload_over_limit",
+       "file": "tests/test_upload.py",
+       "line": 8,
+       "direct": false,
+       "result": "pass",
+       "scenario": "The limit is set to 4 bytes and `upload(\"u1\", \"big.txt\", b\"12345\")` is called with a 5-byte attachment.",
+       "output": "`upload()` raises `TooLarge`, so nothing is saved."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "step": "reject",
+   "file": "tests/test_upload.py",
+   "summary": "A new test file for `upload()`; this part checks that an attachment over the limit is refused.",
+   "items": [
+    {
+     "start": 8,
+     "end": 11,
+     "kind": "test",
+     "name": "test_rejects_upload_over_limit",
+     "status": "new",
+     "text": "Sets the limit to 4 bytes, uploads 5 bytes and expects `TooLarge`."
+    }
+   ]
+  },
+  {
+   "step": "result-size",
+   "file": "src/upload.py",
+   "summary": "The same `upload()` function; this part adds the accepted size to its result.",
+   "points": [
+    "The result keeps `path` and adds `bytes`, so existing callers still find the field they use."
+   ],
+   "items": [
+    {
+     "start": 12,
+     "end": 12,
+     "oldStart": 8,
+     "oldEnd": 8,
+     "kind": "function",
+     "name": "upload",
+     "status": "changed",
+     "text": "The line that builds what `upload()` returns.",
+     "before": "It returned only `{\"path\": path}`.",
+     "now": "It returns `{\"path\": path, \"bytes\": len(data)}`: the same path plus the number of bytes saved.",
+     "tests": [
+      {
+       "change": "new",
+       "test": "test_accepts_upload_at_limit",
+       "file": "tests/test_upload.py",
+       "line": 14,
+       "direct": true,
+       "result": "pass",
+       "scenario": "The limit is set to 5 bytes, storage points at a temporary folder, and a 5-byte attachment is uploaded.",
+       "output": "The attachment is saved and the result has `bytes: 5`."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "step": "result-size",
+   "file": "tests/test_upload.py",
+   "summary": "A new test file for `upload()`; this part checks that an attachment exactly at the limit is accepted and its size reported.",
+   "items": [
+    {
+     "start": 14,
+     "end": 17,
+     "kind": "test",
+     "name": "test_accepts_upload_at_limit",
+     "status": "new",
+     "text": "Sets the limit to 5 bytes, uploads exactly 5 bytes into a temporary folder and expects `bytes` to be 5."
+    }
+   ]
+  },
+  {
+   "step": "result-size",
+   "file": "src/generated/api_types.py",
+   "summary": "The API response types, generated from `openapi.yaml`; `UploadResult` gains `bytes`."
+  },
+  {
+   "step": "docs",
+   "file": "docs/limits.md",
+   "summary": "The limits page, renamed from `size-limits.md`; it now describes the attachment limit.",
+   "points": [
+    "It gives the 10 MiB default, the variable that changes it and the HTTP 413 answer for a refused attachment."
+   ]
+  }
  ],
  "generated": [
   {"file": "src/generated/api_types.py", "status": "verified",

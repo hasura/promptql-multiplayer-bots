@@ -78,13 +78,111 @@ class AssembleTest(unittest.TestCase):
         _, _, problems = self.run_assemble(snapshot=snapshot)
         self.assertProblem(problems, "GitHub reports 7 changed files but the snapshot lists 6")
 
-    def test_removed_line_needs_a_note(self):
+    def explanation(self, authored, step, path):
+        return next(e for e in authored["explanations"] if e["step"] == step and e["file"] == path)
+
+    def first_test(self, authored):
+        return self.explanation(authored, "reject", "src/upload.py")["items"][0]["tests"][0]
+
+    def test_removed_line_needs_an_item(self):
         authored = copy.deepcopy(self.authored)
-        for e in authored["explanations"]:
-            if e["step"] == "result-size" and e["file"] == "src/upload.py":
-                e["notes"] = []
+        item = self.explanation(authored, "result-size", "src/upload.py")["items"][0]
+        del item["oldStart"], item["oldEnd"]
         _, _, problems = self.run_assemble(authored=authored)
         self.assertProblem(problems, "removed line 8")
+
+    def test_removed_item_explains_a_removed_line(self):
+        authored = copy.deepcopy(self.authored)
+        self.explanation(authored, "result-size", "src/upload.py")["items"] = [
+            {"start": 8, "end": 8, "kind": "other", "name": "old return", "status": "removed",
+             "text": "Returned only the path.", "whyRemoved": "Replaced by a result that also gives the size."}]
+        content, _, problems = self.run_assemble(authored=authored)
+        self.assertEqual(problems, [])
+        block = next(b for s in content["steps"] if s["id"] == "result-size" for b in s["blocks"] if b["file"] == "src/upload.py")
+        self.assertEqual(block["items"][0]["side"], "old")
+
+    def test_changed_item_needs_before_and_now(self):
+        authored = copy.deepcopy(self.authored)
+        self.explanation(authored, "reject", "src/upload.py")["items"][0]["now"] = ""
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "a changed item needs before and now")
+
+    def test_removed_item_needs_why(self):
+        authored = copy.deepcopy(self.authored)
+        self.explanation(authored, "result-size", "src/upload.py")["items"] = [
+            {"start": 8, "end": 8, "kind": "other", "name": "old return", "status": "removed", "text": "Returned only the path."}]
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "a removed item needs whyRemoved")
+
+    def test_item_must_point_at_shown_lines(self):
+        authored = copy.deepcopy(self.authored)
+        item = self.explanation(authored, "reject", "src/upload.py")["items"][0]
+        item["start"], item["end"] = 40, 42
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "new lines 40-42 are not shown in this block")
+
+    def test_item_needs_a_known_kind_and_status(self):
+        authored = copy.deepcopy(self.authored)
+        item = self.explanation(authored, "reject", "src/upload.py")["items"][0]
+        item["kind"], item["status"] = "widget", "edited"
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "kind must be one of")
+        self.assertProblem(problems, "status must be one of")
+
+    def test_old_explanation_fields_are_refused(self):
+        authored = copy.deepcopy(self.authored)
+        self.explanation(authored, "reject", "src/errors.py")["explanation"] = "Old style."
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "use summary, points and items")
+
+    def test_items_and_tests_reach_the_content(self):
+        content, _, problems = self.run_assemble()
+        self.assertEqual(problems, [])
+        self.assertEqual(content["format"], 2)
+        block = next(b for s in content["steps"] if s["id"] == "reject" for b in s["blocks"] if b["file"] == "src/upload.py")
+        self.assertTrue(block["summary"])
+        self.assertEqual(len(block["points"]), 3)
+        item = block["items"][0]
+        self.assertEqual((item["name"], item["status"], item["after"]), ("upload", "changed", 11))
+        self.assertEqual([t["change"] for t in item["tests"]], ["new", "new"])
+        self.assertEqual(item["testsHidden"], 0)
+
+    def test_test_case_needs_scenario_and_output(self):
+        authored = copy.deepcopy(self.authored)
+        self.first_test(authored)["output"] = ""
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "test 1: needs output")
+
+    def test_test_title_must_be_in_the_file(self):
+        authored = copy.deepcopy(self.authored)
+        self.first_test(authored)["test"] = "test_does_not_exist"
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "'test_does_not_exist' is not in tests/test_upload.py at the head")
+
+    def test_changed_test_needs_before_and_what_changed(self):
+        authored = copy.deepcopy(self.authored)
+        self.first_test(authored)["change"] = "changed"
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "a changed test needs before.scenario and before.output")
+        self.assertProblem(problems, "a changed test needs whatChanged")
+
+    def test_relevant_test_needs_why(self):
+        authored = copy.deepcopy(self.authored)
+        self.first_test(authored)["change"] = "relevant"
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "a relevant existing test needs why")
+
+    def test_new_test_must_be_in_a_changed_file(self):
+        authored = copy.deepcopy(self.authored)
+        self.first_test(authored)["file"] = "tests/test_storage.py"
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "a new test must be in a file this PR changes")
+
+    def test_test_result_is_pass_fail_or_null(self):
+        authored = copy.deepcopy(self.authored)
+        self.first_test(authored)["result"] = "ok"
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "result must be pass, fail or null")
 
     def test_removed_test_line_needs_a_note(self):
         snapshot = copy.deepcopy(self.snapshot)
@@ -107,11 +205,11 @@ class AssembleTest(unittest.TestCase):
         _, _, problems = self.run_assemble(snapshot=snapshot)
         self.assertEqual([p for p in problems if "removed line" in p], [])
 
-    def test_code_needs_an_explanation(self):
+    def test_code_needs_a_summary(self):
         authored = copy.deepcopy(self.authored)
         authored["explanations"] = [e for e in authored["explanations"] if e["file"] != "src/errors.py"]
         _, _, problems = self.run_assemble(authored=authored)
-        self.assertProblem(problems, "src/errors.py in step reject: needs an explanation")
+        self.assertProblem(problems, "src/errors.py in step reject: needs a summary")
 
     def test_step_needs_its_why(self):
         authored = copy.deepcopy(self.authored)

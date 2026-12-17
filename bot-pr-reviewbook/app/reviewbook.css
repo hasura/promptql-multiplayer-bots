@@ -38,6 +38,8 @@ button:disabled {
   --lime: #d6ec8f;
   --warn: #936522;
   --warn-bg: #f6ecd5;
+  --rm: #a23b3b;
+  --rm-bg: #f6e1dc;
   --code: #f1f2ea;
   background: var(--bg);
   color: var(--ink);
@@ -56,6 +58,8 @@ button:disabled {
   --lime: #d6ec8f;
   --warn: #ebc17a;
   --warn-bg: #443d2e;
+  --rm: #f0a59a;
+  --rm-bg: #4a302c;
   --code: #1a302c;
 }
 main {
@@ -428,52 +432,18 @@ details[open] > summary:after {
   line-height: 1.7;
   margin: 0;
 }
-.code-explanation {
-  padding: 15px 18px 16px 23px;
-  background: var(--paper);
-  border-block: 1px solid var(--line);
-  position: relative;
-}
-.code-explanation:before {
-  content: "";
-  position: absolute;
-  left: 10px;
-  top: 17px;
-  bottom: 17px;
-  width: 2px;
-  background: var(--teal);
-  opacity: 0.55;
-}
-.code-explanation > div {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-  flex-wrap: wrap;
-}
 .note-range {
   color: var(--teal);
   font-size: 9px;
   font-family: "JetBrains Mono", monospace;
   flex: 0 0 auto;
 }
-.code-explanation h4 {
-  font-size: 14px;
-  line-height: 1.4;
-  letter-spacing: -0.01em;
-  margin: 0;
-}
-.code-explanation p {
-  font-size: 12px;
-  line-height: 1.75;
-  margin: 7px 0 0;
-  overflow-wrap: anywhere;
-}
 .diff-block {
   border: 1px solid var(--line);
   border-radius: 5px;
   background: var(--paper);
   margin: 15px 0;
-  overflow: hidden;
+  overflow: clip;
   min-width: 0;
   scroll-margin-top: 90px;
 }
@@ -486,6 +456,13 @@ details[open] > summary:after {
   background: var(--paper);
   border-bottom: 1px solid var(--line);
   font-size: 10px;
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  border-radius: 5px 5px 0 0;
+  box-shadow:
+    0 1px 0 var(--line),
+    0 4px 10px -6px #203d3a33;
 }
 .diff-head > div {
   display: flex;
@@ -1858,5 +1835,334 @@ section,
   .review-map a.map-link > .map-title,
   .review-map.map-collapsed:not(.map-open) a.map-link > .map-title {
     font-size: 11px;
+  }
+}
+/* What this file does: a bold one-line summary, then numbered points. */
+.block-explanation .block-summary {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.6;
+  max-width: 900px;
+}
+.block-points {
+  margin: 10px 0 0;
+  padding-left: 22px;
+  max-width: 900px;
+}
+.block-points li {
+  font-size: 13px;
+  line-height: 1.7;
+  margin: 0 0 6px;
+  padding-left: 4px;
+}
+.block-points li::marker {
+  color: var(--teal);
+  font-weight: 700;
+}
+.block-explanation code,
+.item-note code:not(.item-name),
+.test-case p code,
+.test-why code {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.88em;
+  background: var(--code);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0 4px;
+  overflow-wrap: anywhere;
+}
+/* Item notes: one per function or other named piece of code, under its last line. */
+.item-note {
+  padding: 13px 18px 14px 20px;
+  background: var(--paper);
+  border-block: 1px solid var(--line);
+  border-left: 3px solid var(--teal);
+}
+.item-note.item-changed {
+  border-left-color: var(--warn);
+}
+.item-note.item-removed {
+  border-left-color: var(--rm);
+}
+.item-note + .item-note {
+  border-top: 0;
+}
+.item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.item-head .note-range {
+  margin-left: auto;
+}
+.item-kind,
+.sub-label,
+.test-label {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.item-name {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 700;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.item-note > p {
+  font-size: 12.5px;
+  line-height: 1.7;
+  margin: 6px 0 0;
+  max-width: 980px;
+}
+.status-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 1px 7px;
+  border-radius: 3px;
+}
+.status-badge-new {
+  background: var(--mint);
+  color: var(--teal);
+}
+.status-badge-changed {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.status-badge-removed {
+  background: var(--rm-bg);
+  color: var(--rm);
+}
+/* Before this PR, then Now: stacked, no outlines, each section indented as a whole. */
+.item-ba,
+.test-ba {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  margin-top: 10px;
+  max-width: 980px;
+}
+.item-ba > div,
+.test-ba > div {
+  margin-left: 16px;
+}
+.item-ba p {
+  font-size: 12.5px;
+  line-height: 1.7;
+  margin: 2px 0 0;
+}
+.item-before > .sub-label,
+.test-before > .sub-label {
+  color: var(--warn);
+}
+.item-now > .sub-label,
+.test-after > .sub-label {
+  color: var(--teal);
+}
+.item-why {
+  margin-top: 8px;
+  background: var(--rm-bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 7px 10px;
+  max-width: 980px;
+}
+.item-why .sub-label {
+  color: var(--rm);
+}
+.item-why p {
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 2px 0 0;
+}
+/* How this is tested: a collapsed report under function, method and query items. */
+.item-tests {
+  margin-top: 10px;
+  max-width: 980px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 12px;
+}
+.item-tests > summary {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--teal);
+  padding: 8px 0;
+}
+.item-tests-none {
+  padding: 8px 12px;
+}
+.item-tests-none p {
+  font-size: 12px;
+  margin: 2px 0 0;
+  color: var(--dim);
+}
+.test-group {
+  margin: 4px 0 10px;
+}
+.test-group-head {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  padding: 8px 0 2px;
+  border-top: 1px solid var(--line);
+}
+.test-group:first-of-type .test-group-head {
+  border-top: 0;
+}
+.test-group-head b {
+  font-size: 11.5px;
+}
+.test-group-head span {
+  font-size: 11px;
+  color: var(--dim);
+}
+.test-cases {
+  list-style: decimal;
+  margin: 4px 0 6px;
+  padding-left: 20px;
+}
+.test-case {
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+}
+.test-case:first-child {
+  border-top: 0;
+}
+.test-row {
+  display: grid;
+  grid-template-columns: 118px 1fr;
+  gap: 10px;
+  align-items: baseline;
+}
+.test-row p {
+  font-size: 12.5px;
+  line-height: 1.6;
+  margin: 2px 0;
+}
+.test-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 4px;
+  font-size: 11px;
+  color: var(--dim);
+}
+.test-title {
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+.test-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 3px;
+}
+.test-badge.pass {
+  background: var(--mint);
+  color: var(--teal);
+}
+.test-badge.fail {
+  background: var(--rm-bg);
+  color: var(--rm);
+}
+.test-badge.none,
+.test-badge.indirect {
+  background: var(--code);
+  color: var(--dim);
+  border: 1px solid var(--line);
+}
+.test-badge.ch-new {
+  background: var(--mint);
+  color: var(--teal);
+  border: 1px solid var(--teal);
+}
+.test-badge.ch-changed {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn);
+}
+.test-badge.ch-removed {
+  background: var(--rm-bg);
+  color: var(--rm);
+  border: 1px solid var(--rm);
+}
+.test-badge.ch-relevant {
+  background: var(--code);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+.test-what-changed {
+  font-size: 12.5px;
+  margin: 4px 0 6px;
+}
+.test-ba .sub-label a {
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  margin-left: 4px;
+}
+.test-removed .test-row p {
+  color: var(--dim);
+}
+.test-why {
+  font-size: 12px;
+  color: var(--dim);
+  margin: 4px 0 0;
+}
+/* Mark reviewed and + Comment under every explanation box. */
+.box-actions {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  max-width: 980px;
+}
+.box-actions .thread {
+  flex: 1 1 300px;
+  margin: 0;
+}
+.box-actions .thread > button.quiet {
+  padding: 6px 0;
+}
+.box-reviewed {
+  font-size: 11px;
+}
+.box-reviewed.is-on {
+  background: var(--mint);
+  color: var(--teal);
+  border-color: var(--teal);
+  font-weight: 700;
+}
+.item-note.is-reviewed,
+.block-explanation.is-reviewed {
+  opacity: 0.82;
+}
+.item-note.is-reviewed:hover,
+.block-explanation.is-reviewed:hover {
+  opacity: 1;
+}
+/* Jumps land below the sticky file title bar. */
+.code-row-wrap,
+.item-note,
+.block-explanation,
+.thread,
+.diff-segment {
+  scroll-margin-top: 64px;
+}
+@media (max-width: 720px) {
+  .test-row {
+    grid-template-columns: 1fr;
+    gap: 0;
   }
 }

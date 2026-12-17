@@ -15,7 +15,7 @@ The bot writes one JSON file, `authored.json`. `tools/assemble.py` combines it w
 | `groups` | no | Groups of steps. Omit for a small PR; steps are then numbered 1, 2, 3. |
 | `steps` | yes | At least one step. |
 | `ownership` | yes | Which step owns each changed line. |
-| `explanations` | yes | What each block of code does, plus line notes. |
+| `explanations` | yes | What each block of code does, its items, and how each item is tested. |
 | `generated` | no | Generated files and how they were verified. |
 | `nonText` | when needed | Every change without a text diff. |
 | `kinds` | no | Override a file's inferred kind: `{"path": "Code"}`. Kinds are Code, Test, Documentation, Configuration and Lockfile. Tests, documentation, lockfiles and generated files are shown collapsed under their step. |
@@ -80,21 +80,71 @@ An entry without `new` or `old` claims every remaining changed line in the file.
 
 ## explanations
 
-One per step and file that the step owns:
+One per step and file that the step owns. `BUILD_GUIDE.md` says how to write each field.
 
 ```json
 {
   "step": "reject",
   "file": "src/upload.py",
-  "explanation": "What this code does, in plain language.",
-  "notes": [
-    {"side": "new", "start": 8, "end": 10, "title": "Short heading", "text": "Why these lines matter."},
-    {"side": "old", "start": 8, "end": 8, "title": "Why remove this?", "text": "What the removed line did and why it goes."}
+  "summary": "What the file is for; what this PR changes in it.",
+  "points": ["One fact about the change per point."],
+  "items": [
+    {
+      "start": 7, "end": 11,
+      "kind": "function", "name": "upload", "status": "changed",
+      "text": "What it does and who uses it.",
+      "before": "How it behaved before this PR.",
+      "now": "How it behaves now.",
+      "oldStart": 6, "oldEnd": 8,
+      "tests": [
+        {"change": "new", "test": "test_rejects_upload_over_limit", "file": "tests/test_upload.py", "line": 8,
+         "direct": true, "result": "pass",
+         "scenario": "The setup and the call, with real values.", "output": "What the test expects."}
+      ],
+      "testsHidden": 0
+    }
   ]
 }
 ```
 
-Every block needs an explanation except generated files, which show their verification instead. Every removed line in code, test and configuration files, other than blank lines, comments, imports and closing brackets, needs an `old` note covering it. Notes must point at lines shown in that step's block.
+| Field | Required | Meaning |
+|---|---|---|
+| `summary` | yes | One sentence, shown in bold. Generated files may omit it. |
+| `points` | no | Numbered list under the summary. |
+| `items` | no | Notes on named pieces of code, each shown under its last line. |
+
+Item fields:
+
+| Field | Required | Meaning |
+|---|---|---|
+| `start`, `end` | yes | The item's lines: new lines for `new` and `changed`, old lines for `removed`. At least one must be shown in this block. |
+| `kind` | yes | `function`, `method`, `component`, `hook`, `class`, `constant`, `variable`, `type`, `test`, `sql`, `graphql`, `setting` or `other`. |
+| `name` | yes | The name as written in the code. |
+| `status` | yes | `new`, `changed` or `removed`. |
+| `text` | yes | What it does. |
+| `before`, `now` | for `changed` | Old and new behaviour. |
+| `oldStart`, `oldEnd` | no | For `changed`: the old lines it replaces. |
+| `whyRemoved` | for `removed` | Why it goes. |
+| `tests` | no | The test report (below). Omit it for items that are not exercised by tests, such as types and constants. |
+| `testsHidden` | no | Untouched tests left out because they do not check the changed behaviour. |
+
+Test case fields:
+
+| Field | Required | Meaning |
+|---|---|---|
+| `change` | yes | `new`, `changed`, `removed` or `relevant`. |
+| `test` | yes | The exact title. It must appear in `file`: at the head revision, or at the base for `removed`. |
+| `file` | yes | The test file. For `new`, `changed` and `removed` it must be a file this PR changes. |
+| `line`, `baseLine` | no | Where the test starts at the head and at the base. |
+| `scenario`, `output` | yes | Setup and call; what the test expects. For `removed`, what it used to check. |
+| `before` | for `changed` | `{"scenario": "...", "output": "..."}` before the PR. |
+| `whatChanged` | for `changed` | One sentence. |
+| `oldTitle` | no | For `changed`: the title before a rename. |
+| `why` | for `relevant` | Why the untouched test matters to this change. |
+| `direct` | no | `false` when the test reaches the item through another function. |
+| `result` | no | `pass`, `fail` or `null`. Not set for `removed`. |
+
+Every block needs a summary except generated files, which show their verification instead. Every removed line in code, test and configuration files, other than blank lines, comments, imports and closing brackets, must fall inside a `removed` item or a `changed` item's `oldStart`–`oldEnd`. The fields `explanation` and `notes` are refused; use `summary`, `points` and `items`.
 
 ## generated
 
@@ -159,8 +209,8 @@ Allowed on `purpose`, groups and steps. Boxes sit on a grid; arrows join boxes.
 | Artifact | Written by | Holds |
 |---|---|---|
 | `reviewbook_content` | `tools/assemble.py --upload` | Everything the page shows |
-| `reviewbook_state` | `app/reviewbook_actions.py` | Theme and reviewed steps, with the revision they were marked on |
+| `reviewbook_state` | `app/reviewbook_actions.py` | Theme and reviewed marks, with the revision they were marked on. Keys are a step id, `scope`, `file:<block>` or `item:<block>:<index>` |
 | `reviewbook_comments` | `app/reviewbook_actions.py` | Comments: anchor, text, status, and for code lines the file, side, line numbers, exact code and revision |
 | `reviewbook` | `app/reviewbook.run.json` | The interface |
 
-Comment anchors: a step id, `finding-<step>`, `scope`, `ledger`, `review-result`, `verification`, `code-<file>-R<new line>` or `-L<old line>`, and `dg:<diagram>:node:<id>` or `dg:<diagram>:edge:<id>`.
+Comment anchors: a step id, `finding-<step>`, `scope`, `ledger`, `review-result`, `verification`, `code-<file>-R<new line>` or `-L<old line>`, `file-<block>` for a file's explanation, `item-<block>-<index>` for an item, and `dg:<diagram>:node:<id>` or `dg:<diagram>:edge:<id>`. Block ids are `block-1`, `block-2`… in page order; an item's index is its position in the block's `items`.
