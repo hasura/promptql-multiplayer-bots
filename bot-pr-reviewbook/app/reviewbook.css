@@ -1799,7 +1799,7 @@ section,
   padding: 0 4px;
   overflow-wrap: anywhere;
 }
-/* Item notes: one per function or other named piece of code, under its last line. */
+/* Item notes: one per function or other named piece of code, above the first line of it the diff shows. */
 .item-note {
   padding: 13px 18px 14px 20px;
   background: var(--paper);

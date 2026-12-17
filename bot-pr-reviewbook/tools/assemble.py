@@ -463,7 +463,7 @@ def check_test(t, label, ctx):
 
 
 def build_items(raw_items, display, base_lines, head_lines, anchor, where, ctx, problems):
-    """Validate the items of one block and anchor each under its last displayed line."""
+    """Validate the items of one block and place each above the first displayed row it covers."""
     if raw_items is None:
         return []
     if not isinstance(raw_items, list):
@@ -545,7 +545,13 @@ def build_items(raw_items, display, base_lines, head_lines, anchor, where, ctx, 
                 cases.append(case)
                 if case["result"] is not None:
                     ctx["results"].append(f"{label}: {case['test']}")
-        item = {"key": key, "side": side, "start": start, "end": end, "after": max(r[side] for r in hit),
+        # The note sits where the code starts: above its first shown line, which is the top of the diff
+        # when the code starts above it. A changed item's removed old lines count too.
+        at = min(i for i, r in enumerate(display)
+                 if (r.get(side) is not None and start <= r[side] <= end)
+                 or (status == "changed" and old_start is not None and r.get("kind") == "del"
+                     and old_start <= r["old"] <= old_end))
+        item = {"key": key, "side": side, "start": start, "end": end, "at": at,
                 "kind": kind, "name": name, "status": status, "text": as_text(it["text"])}
         if status == "changed":
             item.update(before=as_text(it["before"]), now=as_text(it["now"]))

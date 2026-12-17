@@ -48,7 +48,7 @@ Each block of code, meaning one step's lines in one file, gets three kinds of ex
 
 ### Items
 
-An item is a note about one named piece of code, shown under its last line. Write one for every function, method, component, class, type, query or setting the block adds, changes or removes. Write one for any other definition whose purpose is not obvious from its name. Skip trivial declarations.
+An item is a note about one named piece of code, shown above its first line, or at the top of the diff when the code starts above it. Write one for every function, method, component, class, type, query or setting the block adds, changes or removes. Write one for any other definition whose purpose is not obvious from its name. Skip trivial declarations.
 
 - `text`: what the item does and who uses it. One to three sentences. Say what it does in its current form, not what the PR did to it.
 - A `changed` item also gets `before` and `now`. `before` describes the old behaviour; `now` describes the new behaviour and the reason, if the reason is not already given. Mention only what differs. Do not repeat `text`.

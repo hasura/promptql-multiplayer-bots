@@ -16,7 +16,7 @@ interface Item {
   side: 'old' | 'new'
   start: number
   end: number
-  after: number
+  at: number
   kind: string
   name: string
   key: string
@@ -759,17 +759,13 @@ function Diff({ block, startCollapsed = false }: { block: Block; startCollapsed?
     }
     api.toggleViewed(doneKey)
   }
+  // Each item note opens a segment above the first row of its code (index `at` in block.rows).
   const segments: { rows: DiffRow[]; items: Item[] }[] = []
-  let rows: DiffRow[] = []
-  for (const row of block.rows) {
-    rows.push(row)
-    const items = block.items.filter(n => (n.side === 'old' ? row.old : row.new) === n.after)
-    if (items.length) {
-      segments.push({ rows, items })
-      rows = []
-    }
-  }
-  if (rows.length) segments.push({ rows, items: [] })
+  block.rows.forEach((row, i) => {
+    const items = block.items.filter(n => n.at === i)
+    if (items.length || !segments.length) segments.push({ rows: [], items })
+    segments[segments.length - 1].rows.push(row)
+  })
   const basePath = block.previous || block.file
   const hasNew = block.file in d.source
   const hasOld = basePath in d.sourceBase
@@ -866,6 +862,9 @@ function Diff({ block, startCollapsed = false }: { block: Block; startCollapsed?
             </div>
             {segments.map((segment, si) => (
               <div className="diff-segment" key={si}>
+                {segment.items.map(n => (
+                  <ItemNote n={n} blockAnchor={block.anchor} file={block.file} key={n.key} />
+                ))}
                 <div
                   className="diff-lines"
                   role="region"
@@ -882,9 +881,6 @@ function Diff({ block, startCollapsed = false }: { block: Block; startCollapsed?
                     ),
                   )}
                 </div>
-                {segment.items.map(n => (
-                  <ItemNote n={n} blockAnchor={block.anchor} file={block.file} key={n.key} />
-                ))}
               </div>
             ))}
             {(hasNew || hasOld) && (

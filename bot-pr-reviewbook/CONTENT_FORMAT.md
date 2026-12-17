@@ -125,7 +125,7 @@ One per step and file that the step owns. `BUILD_GUIDE.md` says how to write eac
 |---|---|---|
 | `summary` | yes | One sentence, shown in bold. Generated files may omit it; their `points` are still shown. |
 | `points` | no | Numbered list under the summary. |
-| `items` | no | Notes on named pieces of code, each shown under its last line. |
+| `items` | no | Notes on named pieces of code, each shown above the first line of the code that the block displays: where the code starts, or the top of the diff when it starts above. |
 
 Item fields:
 

@@ -44,7 +44,7 @@ Build the interface with the sample content and check, at desktop and phone widt
 
 1. Purpose, groups, steps and the file ledger render; every changed line appears once.
 2. Step text opens with the problem; Needed by and Builds on links work.
-3. Each file shows its bold summary and numbered points. Item notes appear under their code; changed items show Before this PR, then Now; removed items show why. The test report opens and closes and shows its groups and results; an empty report says no test exercises the item.
+3. Each file shows its bold summary and numbered points. Item notes appear above the first shown line of their code; changed items show Before this PR, then Now; removed items show why. The test report opens and closes and shows its groups and results; an empty report says no test exercises the item.
 4. Mark reviewed and + Comment work on file explanations and item notes, and the file title bar stays at the top while its code scrolls.
 5. Each step ends with its verdict: Approved, or Changes requested with numbered changes, file links and a suggested GitHub comment marked not posted. + Comment works on the verdict.
 6. The arrow in a file's title bar collapses and expands it. Test, generated and documentation files start collapsed. Mark file reviewed at a file's end collapses it (only this step's part when the file appears in several steps, as `src/upload.py` does), shows Reviewed in its title bar and moves keyboard focus to the file's arrow; jumping to a line in a collapsed file opens it and lands below the title bar.

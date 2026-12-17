@@ -150,7 +150,8 @@ class AssembleTest(unittest.TestCase):
         self.assertTrue(block["summary"])
         self.assertEqual(len(block["points"]), 3)
         item = block["items"][0]
-        self.assertEqual((item["name"], item["status"], item["after"]), ("upload", "changed", 11))
+        self.assertEqual((item["name"], item["status"]), ("upload", "changed"))
+        self.assertEqual(block["rows"][item["at"]].get("new"), item["start"])
         self.assertEqual([t["change"] for t in item["tests"]], ["new", "new"])
         self.assertEqual(item["testsHidden"], 0)
 
@@ -728,6 +729,30 @@ class AssembleTest(unittest.TestCase):
         self.explanation(authored, "reject", "src/upload.py")["file"] = ["src/upload.py"]
         _, _, problems = self.run_assemble(authored=authored)
         self.assertProblem(problems, "each explanation needs step and file as text")
+
+
+    def test_item_notes_sit_where_the_code_starts(self):
+        content, _, _ = self.run_assemble()
+        for step in content["steps"]:
+            for block in step["blocks"]:
+                for item in block.get("items", []):
+                    row = block["rows"][item["at"]]
+                    side = item["side"]
+                    self.assertIsNotNone(row.get(side) if item.get("oldStart") is None else (row.get(side) or row.get("old")))
+                    earlier = [r.get(side) for r in block["rows"][:item["at"]]]
+                    self.assertFalse(any(v is not None and item["start"] <= v <= item["end"] for v in earlier))
+        # A function that starts above the diff gets its note at the first row of it the diff shows.
+        display = [{"kind": "hunk", "text": "@@"}, {"kind": "context", "old": 5, "new": 5, "text": "    a = 1"},
+                   {"kind": "del", "old": 6, "new": None, "text": "    return a"},
+                   {"kind": "add", "old": None, "new": 6, "text": "    return a + 1"}]
+        base = [""] * 3 + ["def f():", "    x = 0", "    a = 1", "    return a"]
+        head = base[:6] + ["    return a + 1"]
+        raw = [{"kind": "function", "name": "f", "status": "changed", "start": 4, "end": 7, "text": "Adds one.",
+                "before": "Returned a.", "now": "Returns a + 1.", "oldStart": 4, "oldEnd": 7, "tests": []}]
+        problems = []
+        items = assemble.build_items(raw, display, base, head, "s:f.py", "f.py", self.ctx({}, {}), problems)
+        self.assertEqual(problems, [])
+        self.assertEqual(items[0]["at"], 1)
 
 
 class ActionsStateTest(unittest.TestCase):
