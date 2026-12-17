@@ -42,6 +42,7 @@ GENERATED_STATUSES = {"verified", "partly", "unverified"}
 NON_TEXT_KINDS = {"binary", "mode", "symlink", "submodule", "other"}
 # Removed lines in these kinds of file must be explained by a removed or changed item.
 REMOVAL_NOTE_KINDS = {"Code", "Test", "Configuration"}
+FILE_KINDS = {"Code", "Test", "Documentation", "Configuration", "Lockfile"}
 ITEM_STATUSES = {"new", "changed", "removed"}
 ITEM_KINDS = {"function", "method", "component", "hook", "class", "constant", "variable", "type",
               "test", "sql", "graphql", "setting", "other"}
@@ -127,7 +128,25 @@ def letters(index):
 
 
 def match_entry(entries, path):
-    return [e for e in entries if e.get("file") == path or (e.get("pattern") and fnmatch.fnmatch(path, e["pattern"]))]
+    return [e for e in entries if e.get("file") == path
+            or (isinstance(e.get("pattern"), str) and e["pattern"] and fnmatch.fnmatch(path, e["pattern"]))]
+
+
+def entry_list(authored, key, problems):
+    """The objects of a generated or nonText list, each naming a file or pattern as text; problems for the rest."""
+    raw = authored.get(key) or []
+    if not isinstance(raw, list):
+        problems.append(f"{key} must be a list")
+        return []
+    out = []
+    for i, e in enumerate(raw):
+        if not isinstance(e, dict):
+            problems.append(f"{key} entry {i + 1} must be an object")
+        elif not (as_text(e.get("file")) or as_text(e.get("pattern"))):
+            problems.append(f"{key} entry {i + 1} needs a file or pattern as text")
+        else:
+            out.append(e)
+    return out
 
 
 def in_ranges(n, ranges):
@@ -183,17 +202,24 @@ def item_key(side, name):
 
 # A test counts as present only where it is declared, never where its name merely appears.
 COMMENT_LINE = re.compile(r"^\s*(#|//|/\*|\*|--|;)")
-TEST_CALLS = r"(?:[\w$]+\.)*(?:it|test|describe|context|specify|scenario|example|suite|bench|Run)(?:\.[\w$]+)*"
+# A test call: a test function, optionally on a test object (RSpec.describe, Deno.test, test.describe), with
+# declaration modifiers such as .skip or .only; or Go's t.Run. Other methods (x.test(), test.setTimeout()) are not tests.
+TEST_MODIFIERS = r"(?:\.(?:skip|only|todo|concurrent|sequential|fails|failing|serial|parallel|fixme|describe))*"
+TEST_NAMES = r"(?:(?:RSpec|Deno|tap|t|test)\.)?(?:it|test|describe|context|specify|scenario|example|suite|bench)"
+TEST_CALLS = r"(?:" + TEST_NAMES + TEST_MODIFIERS + r"|(?:t|b|s)\.Run)"  # Go: *testing.T, *testing.B, a testify suite
 DECLARATION_HELP = ("a test counts only where it is declared: def, func, fn, fun, function, void or class followed by "
-                    "its exact name, or it, test, describe, context, specify, scenario, example, suite, bench or "
-                    "t.Run called with its exact title in quotes; lines inside comments or multi-line strings do not count")
+                    "its exact name, or it, test, describe, context, specify, scenario, example, suite, bench (with "
+                    "modifiers such as .skip or .only) or t.Run called with its exact title in quotes; other methods "
+                    "and lines inside comments or multi-line strings do not count")
 
 
 def code_only(lines):
-    """The lines with block comments and triple-quoted strings blanked, wherever they open, so nothing in them is code."""
+    """The lines with block comments, triple-quoted strings and the continuation lines of backtick strings blanked,
+    wherever they open, so nothing in them is code."""
     out, state = [], None  # an open /* comment, triple-quoted string or backtick string
     for line in lines:
         chars, i, quote = list(line), 0, None
+        carried = state == "`"  # a backtick string from an earlier line: its text is data, not code
         while i < len(line):
             if state in ("/*", '"""', "'''"):
                 close = "*/" if state == "/*" else state
@@ -206,11 +232,19 @@ def code_only(lines):
                 continue
             ch = line[i]
             if state == "`" or quote:
+                blank = state == "`" and carried
                 if ch == "\\":
+                    if blank:
+                        chars[i:i + 2] = " " * len(chars[i:i + 2])
                     i += 2
                     continue
                 if ch == (state or quote):
-                    state, quote = (None, quote) if state else (state, None)
+                    if state:
+                        state, carried = None, False
+                    else:
+                        quote = None
+                elif blank:
+                    chars[i] = " "
                 i += 1
                 continue
             if line.startswith(('"""', "'''"), i):
@@ -242,8 +276,9 @@ def declarations(lines, title):
         re.compile(r"^\s*" + TEST_CALLS + r"\s*\(?\s*(['\"`])" + t + r"\1"),
     ]
     call_open = re.compile(r"^\s*" + TEST_CALLS + r"\s*\(\s*$")
-    each_start = re.compile(r"^\s*(?:[\w$]+\.)*(?:it|test|describe)(?:\.[\w$]+)*\.each\s*[(`]")
-    each_call = re.compile(r"^\s*(?:[\w$]+\.)*(?:it|test|describe)(?:\.[\w$]+)*\.each\s*"
+    each_name = r"^\s*(?:(?:Deno|t|test)\.)?(?:it|test|describe)" + TEST_MODIFIERS + r"\.each\s*"
+    each_start = re.compile(each_name + r"[(`]")
+    each_call = re.compile(each_name +
                            r"(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|`[^`]*`)\s*\(\s*(['\"`])" + t + r"\1")
     title_next = re.compile(r"^\s*(['\"`])" + t + r"\1")
     out, code = [], code_only(lines)
@@ -273,6 +308,7 @@ def line_map(a, b):
 
 
 OPEN, CLOSE = "([{", ")]}"
+DO_BLOCK = re.compile(r"\bdo\s*(?:\|[^|]*\|)?$")
 
 
 def scan(line, quote):
@@ -330,19 +366,27 @@ def test_span(lines, i):
         seen = seen or any(c in OPEN for c in code)
         if depth > 0 or quote:
             continue
+        if DO_BLOCK.search(code):
+            return None  # a `do ... end` block, as in Ruby or Elixir
         if code.endswith(":"):
             end = k + 1
-            while end < len(lines) and (not bare[end].strip() or indent(lines[end]) > base):
+            def shallow_comment(n):  # Python ignores the indentation of a comment-only line
+                return indent(lines[n]) <= base and bare[n].strip().startswith("#")
+
+            while end < len(lines) and (not bare[end].strip() or indent(lines[end]) > base or shallow_comment(end)):
                 end += 1
-            while end > k + 1 and not lines[end - 1].strip():
+            while end > k + 1 and (not lines[end - 1].strip() or shallow_comment(end - 1)):
                 end -= 1
             return lines[start:end]
-        if "{" not in code and not code.rstrip().endswith((";", ",")):
+        if not code.rstrip().endswith((";", ",")):
             n = k + 1
             while n < len(lines) and not bare[n].strip():
                 n += 1
-            if n < len(lines) and bare[n].strip().startswith("{"):
+            following = bare[n].strip() if n < len(lines) else ""
+            if "{" not in code and following.startswith("{"):
                 continue  # the body opens on the next line, as in C# or Allman-style Java
+            if ".each" in bare[i] and following.startswith("("):
+                continue  # test.each(table) is called with its title and body on the next line
         return lines[start:k + 1] if seen and depth == 0 else None
     return None
 
@@ -468,6 +512,11 @@ def check_test(t, label, ctx):
         elif kept is not None and kept != b:
             bad.append(f"baseLine {b + 1} of {files['base'][0]} is not the base occurrence of {title!r}: "
                        f"head line {h + 1} is unchanged at base line {kept + 1}")
+        else:
+            back = line_map(found["base"][0], found["head"][0]).get(b)
+            if back is not None and back != h and back in declarations(found["head"][0], title):
+                bad.append(f"base line {b + 1} of {files['base'][0]} survives unchanged at head line {back + 1}, "
+                           f"so it is not the earlier version of the test at head line {h + 1}")
     if change in ("new", "removed"):
         # The cited test must be the one the PR adds or deletes: it has no unchanged counterpart at the other
         # revision, even when a test with the same title survives in another suite.
@@ -800,9 +849,16 @@ def assemble(snapshot, authored, thread_id=None):
         if e["step"] not in by_id:
             problems.append(f"ownership entry {e} names unknown step")
         ownership.append(e)
-    generated = authored.get("generated") or []
-    non_text = authored.get("nonText") or []
+    generated = entry_list(authored, "generated", problems)
+    non_text = entry_list(authored, "nonText", problems)
     kinds = authored.get("kinds") or {}
+    if not isinstance(kinds, dict):
+        problems.append("kinds must be an object of file path to kind")
+        kinds = {}
+    for p, k in list(kinds.items()):
+        if not one_of(k, FILE_KINDS):
+            problems.append(f"kinds: {p} must be one of {sorted(FILE_KINDS)}")
+            kinds.pop(p)
     explanations = {}
     for x in authored.get("explanations") or []:
         if not isinstance(x, dict):
@@ -842,13 +898,17 @@ def assemble(snapshot, authored, thread_id=None):
             problems.append(f"{path}: more than one generated entry matches")
         gen = gen_entries[0] if gen_entries else None
         if gen:
-            if gen.get("status") not in GENERATED_STATUSES:
+            if not one_of(gen.get("status"), GENERATED_STATUSES):
                 problems.append(f"{path}: generated status must be one of {sorted(GENERATED_STATUSES)}")
-            if not str(gen.get("source", "")).strip():
-                problems.append(f"{path}: generated entries must say how the file is known to be generated (source)")
-            if gen.get("status") == "verified" and not (str(gen.get("command", "")).strip() and str(gen.get("evidence", "")).strip()):
+            if not as_text(gen.get("source")):
+                problems.append(f"{path}: generated entries must say how the file is known to be generated (source, as text)")
+            for key in ("generator", "command", "evidence"):
+                if gen.get(key) is not None and not isinstance(gen[key], str):
+                    problems.append(f"{path}: generated {key} must be text")
+            if gen.get("status") == "verified" and not (as_text(gen.get("command")) and as_text(gen.get("evidence"))):
                 problems.append(f"{path}: 'verified' generated output needs the command and the evidence")
-        gen_out = {k: gen.get(k, "") for k in ("status", "source", "generator", "command", "evidence")} if gen else None
+        gen_out = ({"status": as_text(gen.get("status")),
+                    **{k: as_text(gen.get(k)) for k in ("source", "generator", "command", "evidence")}} if gen else None)
         kind = "Generated" if gen else file_kind(path, kinds.get(path))
         file_url = (f"https://github.com/{repo}/blob/{head}/{quote(path)}" if status != "removed"
                     else f"https://github.com/{repo}/blob/{base}/{quote(f.get('previous_filename') or path)}")
@@ -860,31 +920,36 @@ def assemble(snapshot, authored, thread_id=None):
                 problems.append(f"{path}: has no text diff, so exactly one nonText entry must describe and own it")
                 continue
             nt = nt_entries[0]
-            if nt.get("kind") not in NON_TEXT_KINDS:
+            if not one_of(nt.get("kind"), NON_TEXT_KINDS):
                 problems.append(f"{path}: nonText kind must be one of {sorted(NON_TEXT_KINDS)}")
             if not isinstance(nt.get("step"), str) or nt["step"] not in by_id:
                 problems.append(f"{path}: nonText entry names unknown step")
                 continue
-            if not str(nt.get("summary", "")).strip():
-                problems.append(f"{path}: nonText entry needs a summary")
+            if not as_text(nt.get("summary")):
+                problems.append(f"{path}: nonText entry needs a summary as text")
+            if nt.get("reviewed") is not None and not isinstance(nt["reviewed"], bool):
+                problems.append(f"{path}: nonText reviewed must be true or false")
+            if nt.get("evidence") is not None and not isinstance(nt["evidence"], str):
+                problems.append(f"{path}: nonText evidence must be text")
             serial += 1
             if (nt["step"], path) in explanations:
                 used_explanations.add((nt["step"], path))
                 problems.append(f"explanation for {path} in step {nt['step']}: {path} has no text diff, so it has no "
                                 "code to explain; describe it in its nonText summary")
-            info = {k: nt.get(k) for k in ("kind", "summary", "reviewed", "evidence")}
+            info = {"kind": nt.get("kind"), "summary": as_text(nt.get("summary")), "reviewed": nt.get("reviewed") is True,
+                    "evidence": as_text(nt.get("evidence"))}
             info["base"] = (snapshot.get("binary") or {}).get(path, {}).get("base")
             info["head"] = (snapshot.get("binary") or {}).get(path, {}).get("head")
             block = {"id": f"block-{serial}", "anchor": block_anchor(nt["step"], path), "file": path,
                      "previous": f.get("previous_filename"), "status": status, "add": f.get("additions", 0), "del": f.get("deletions", 0), "support": True, "kind": "Non-text",
                      "rows": [], "url": file_url, "contextStart": 0, "contextEnd": 0,
-                     "summary": nt.get("summary", ""), "points": [], "items": [], "nonText": info, "generated": gen_out}
+                     "summary": info["summary"], "points": [], "items": [], "nonText": info, "generated": gen_out}
             by_id[nt["step"]]["blocks"].append(block)
             ledger.append({"path": path, "previous": f.get("previous_filename"), "status": status,
                            "add": f.get("additions", 0), "del": f.get("deletions", 0), "owners": [nt["step"]],
                            "url": file_url, "kind": "Non-text", "generated": gen_out, "nonText": info})
             coverage.append({"file": path, "step": nt["step"], "block": block["id"], "add": 0, "del": 0, "keys": []})
-            if not nt.get("reviewed"):
+            if not info["reviewed"]:
                 warn.append(f"{path}: non-text change is marked not reviewed")
             continue
 

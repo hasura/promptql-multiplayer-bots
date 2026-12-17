@@ -849,6 +849,129 @@ class AssembleTest(unittest.TestCase):
         self.assertProblem(problems, "steps must be a list")
 
 
+    # ------------------------------------------------------------------ Astra review 2
+    def test_declarations_inside_backtick_strings_do_not_count(self):
+        fake = "const example = `\ntest('adds', () => {})\n`;\n"
+        problems, _ = assemble.check_test(self.case("relevant", test="adds"), "t", self.ctx({"t.py": fake}, {"t.py": fake}))
+        self.assertProblem(problems, "'adds' is not declared in t.py at the head")
+        real = "const example = `\nx\n`\ntest('adds', () => {\n  expect(`a ${f()}`).toBe('a 1')\n})\n"
+        ctx = self.ctx({"t.py": real}, {"t.py": real})
+        self.assertEqual(assemble.check_test(self.case("relevant", test="adds", line=4), "t", ctx)[0], [])
+
+    def test_only_test_calls_are_declarations(self):
+        for line in ("pattern.test('upload')", "test.setTimeout('upload')", "expect.it('upload')", "retest('upload')"):
+            self.assertEqual(assemble.declarations([line], "upload"), [], line)
+        for line in ("test.skip('upload', () => {", "RSpec.describe('upload') do", "test.describe.parallel('upload', () => {",
+                     "Deno.test('upload', () => {", 't.Run("upload", func(t *testing.T) {', "it.only('upload', () => {"):
+            self.assertEqual(assemble.declarations([line], "upload"), [0], line)
+
+    def test_do_end_blocks_are_warned_about_not_compared(self):
+        for decl in ("it('adds') do", "it 'adds' do", "it('adds') do |x|"):
+            base = decl + "\n  expect(f).to eq(1)\nend\n"
+            ctx = self.ctx({"t.py": base.replace("eq(1)", "eq(2)")}, {"t.py": base})
+            problems, _ = assemble.check_test(self.case("relevant", test="adds"), "t", ctx)
+            self.assertEqual(problems, [], decl)
+            self.assertTrue(any("cannot tell where 'adds' ends" in w for w in ctx["warnings"]), decl)
+
+    def test_non_text_entries_are_typed(self):
+        for change, fragment in (({"summary": {"text": "Updated image"}}, "nonText entry needs a summary as text"),
+                                 ({"reviewed": "false"}, "nonText reviewed must be true or false"),
+                                 ({"evidence": ["x"]}, "nonText evidence must be text")):
+            authored = copy.deepcopy(self.authored)
+            authored["nonText"][0].update(change)
+            _, _, problems = self.run_assemble(authored=authored)
+            self.assertProblem(problems, fragment)
+        content, _, _ = self.run_assemble()
+        info = next(b["nonText"] for s in content["steps"] for b in s["blocks"] if b["nonText"])
+        self.assertIsInstance(info["summary"], str)
+        self.assertIs(info["reviewed"], False)
+
+
+    # ------------------------------------------------------------------ Astra review 3
+    def test_a_new_duplicate_cannot_claim_a_surviving_test(self):
+        a = "describe('a', () => {\n  it('returns null', () => {\n    expect(a()).toBe(null)\n  })\n})\n"
+        b = "describe('b', () => {\n  it('returns null', () => {\n    expect(b()).toBe(null)\n  })\n})\n"
+        for extra, change in ((b, "changed"), (a.replace("'a'", "'c'"), "relevant")):
+            ctx = self.ctx({"t.py": a + extra}, {"t.py": a})
+            problems, _ = assemble.check_test(self.case(change, test="returns null", line=7, baseLine=2), "t", ctx)
+            self.assertProblem(problems, "base line 2 of t.py survives unchanged at head line 2, "
+                                         "so it is not the earlier version of the test at head line 7")
+        ctx = self.ctx({"t.py": a + b}, {"t.py": a})
+        self.assertEqual(assemble.check_test(self.case("new", test="returns null", line=7), "t", ctx)[0], [])
+
+    def test_each_called_on_the_next_line_is_compared_whole(self):
+        base = "test.each([[1, 2]])\n('adds one', (a, b) => {\n  expect(f(a)).toBe(b)\n})\n"
+        ctx = self.ctx({"t.py": base.replace("toBe(b)", "toBe(b + 1)")}, {"t.py": base})
+        problems, _ = assemble.check_test(self.case("relevant", test="adds one"), "t", ctx)
+        self.assertProblem(problems, "so this PR edits it: list it as changed, not relevant")
+        self.assertEqual(assemble.check_test(self.case("changed", test="adds one"), "t", ctx)[0], [])
+
+    def test_malformed_generated_and_non_text_entries_are_reported(self):
+        cases = [
+            ({"nonText": ["oops"]}, "nonText entry 1 must be an object"),
+            ({"nonText": {"file": "x"}}, "nonText must be a list"),
+            ({"generated": [{"pattern": ["*.py"]}]}, "generated entry 1 needs a file or pattern as text"),
+        ]
+        for change, fragment in cases:
+            authored = copy.deepcopy(self.authored)
+            authored.update(change)
+            _, _, problems = self.run_assemble(authored=authored)
+            self.assertProblem(problems, fragment)
+        authored = copy.deepcopy(self.authored)
+        authored["nonText"][0]["kind"] = ["binary"]
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "nonText kind must be one of")
+
+
+    # ------------------------------------------------------------------ Astra review 4
+    def test_generated_fields_are_text(self):
+        gen = self.authored["generated"][0]
+        for change, fragment in (({"evidence": {"result": "ok"}}, "generated evidence must be text"),
+                                 ({"status": "verified", "command": None, "evidence": None}, "needs the command and the evidence"),
+                                 ({"source": ["x"]}, "(source, as text)"),
+                                 ({"generator": 3}, "generated generator must be text")):
+            authored = copy.deepcopy(self.authored)
+            authored["generated"][0].update(change)
+            _, _, problems = self.run_assemble(authored=authored)
+            self.assertProblem(problems, fragment)
+        content, _, _ = self.run_assemble()
+        out = next(f["generated"] for f in content["files"] if f["generated"])
+        self.assertTrue(all(isinstance(v, str) for v in out.values()))
+        self.assertEqual(out["source"], gen["source"].strip())
+
+    def test_each_with_an_object_table_on_the_next_line(self):
+        base = "test.each([{ input: 1 }])\n('adds one', ({ input }) => {\n  expect(f(input)).toBe(2)\n})\n"
+        ctx = self.ctx({"t.py": base.replace("toBe(2)", "toBe(3)")}, {"t.py": base})
+        problems, _ = assemble.check_test(self.case("relevant", test="adds one"), "t", ctx)
+        self.assertProblem(problems, "so this PR edits it")
+        self.assertEqual(assemble.check_test(self.case("changed", test="adds one"), "t", ctx)[0], [])
+
+    def test_only_go_test_receivers_run_tests(self):
+        self.assertEqual(assemble.declarations(["runner.Run('upload')"], "upload"), [])
+        self.assertEqual(assemble.declarations(['  t.Run("upload", func(t *testing.T) {'], "upload"), [0])
+        self.assertEqual(assemble.declarations(['  b.Run("upload", func(b *testing.B) {'], "upload"), [0])
+
+    def test_kind_overrides_are_checked(self):
+        for kinds, fragment in (({"src/upload.py": "code"}, "kinds: src/upload.py must be one of"),
+                                ({"src/upload.py": ["Code"]}, "kinds: src/upload.py must be one of"),
+                                (["Code"], "kinds must be an object")):
+            authored = copy.deepcopy(self.authored)
+            authored["kinds"] = kinds
+            _, _, problems = self.run_assemble(authored=authored)
+            self.assertProblem(problems, fragment)
+
+
+    # ------------------------------------------------------------------ Astra review 5
+    def test_unindented_comments_do_not_end_a_python_test(self):
+        base = "def test_a():\n    value = f()\n# Check the result\n    assert value == 1\n# trailing note\n\ndef test_b():\n    pass\n"
+        ctx = self.ctx({"t.py": base.replace("== 1", "== 2")}, {"t.py": base})
+        problems, _ = assemble.check_test(self.case("relevant"), "t", ctx)
+        self.assertProblem(problems, "so this PR edits it")
+        self.assertEqual(assemble.check_test(self.case("changed"), "t", ctx)[0], [])
+        span = assemble.test_span(base.split("\n"), 0)
+        self.assertEqual(span[-1], "    assert value == 1")
+
+
 class ActionsStateTest(unittest.TestCase):
     def setUp(self):
         import types

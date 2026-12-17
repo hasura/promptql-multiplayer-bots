@@ -38,7 +38,8 @@ python3 tools/assemble.py --snapshot sample/snapshot.json --authored sample/auth
 24. Encodes file paths with spaces, `#` and `%` in GitHub links.
 25. Reports malformed purpose, step, group, ownership and nonText entries as problems instead of raising, and checks the type of every purpose field.
 26. Ignores test declarations and brackets inside block comments and triple-quoted strings that open after code, refuses a `baseLine` that pairs a test with a different occurrence than the diff does, and refuses an `oldTitle` rename when either declaration survives unchanged.
-27. `app/reviewbook_actions.py` keeps each reviewed mark's full key and revision, gives marks from an earlier interface the old state's head, and refuses an overlong key rather than cutting it.
+27. Counts only real test calls (with modifiers such as `.skip`) as declarations, not other methods or lines inside multi-line backtick strings; warns about `do ... end` tests instead of comparing their first line; compares a `test.each(table)` whose title and body follow on the next line; refuses pairing a new duplicate with a surviving test of the same title; checks the shapes and types of generated and non-text entries and of `kinds`; accepts `Run` only on Go's `t`, `b` and `s`; and keeps comparing a Python test past an unindented comment line.
+28. `app/reviewbook_actions.py` keeps each reviewed mark's full key and revision, gives marks from an earlier interface the old state's head, and refuses an overlong key rather than cutting it.
 
 ## Manual
 

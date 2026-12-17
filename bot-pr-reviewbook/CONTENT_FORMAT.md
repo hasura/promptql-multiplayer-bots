@@ -18,7 +18,7 @@ The bot writes one JSON file, `authored.json`. `tools/assemble.py` combines it w
 | `explanations` | yes | What each block of code does, its items, and how each item is tested. |
 | `generated` | no | Generated files and how they were verified. |
 | `nonText` | when needed | Every change without a text diff. |
-| `kinds` | no | Override a file's inferred kind: `{"path": "Code"}`. Kinds are Code, Test, Documentation, Configuration and Lockfile. Test, documentation, lockfile, generated and non-text files start collapsed in their step; the reader opens them with the arrow in the file's title bar. |
+| `kinds` | no | Override a file's inferred kind: `{"path": "Code"}`. Kinds are Code, Test, Documentation, Configuration and Lockfile; any other value is refused. Test, documentation, lockfile, generated and non-text files start collapsed in their step; the reader opens them with the arrow in the file's title bar. |
 | `result` | yes | The overall review result. |
 | `verification` | when results are given | What was run, the revision it ran on, and raw output. Required when any test case reports `pass` or `fail`. |
 
@@ -155,7 +155,7 @@ Test case fields:
 | `direct` | no | `false` when the test reaches the item through another function. |
 | `result` | no | `pass`, `fail` or `null`. Not set for `removed`. |
 
-A test counts as present only on a line that declares it: `def`, `func`, `fn`, `fun`, `function`, `void` or `class` followed by its exact name, or `it`, `test`, `describe`, `context`, `specify`, `scenario`, `example`, `suite`, `bench` or `t.Run` called with its exact title in quotes. A comment or a longer title that contains it does not count.
+A test counts as present only on a line that declares it: `def`, `func`, `fn`, `fun`, `function`, `void` or `class` followed by its exact name, or `it`, `test`, `describe`, `context`, `specify`, `scenario`, `example`, `suite`, `bench` or `t.Run` (also `b.Run` and a testify suite's `s.Run`) called with its exact title in quotes. The test function may sit on `RSpec`, `Deno`, `tap`, `t` or `test` and carry modifiers such as `.skip`, `.only`, `.todo`, `.concurrent`, `.each` or `.describe`; any other method, such as `pattern.test(...)` or `test.setTimeout(...)`, is not a test. A comment, a line inside a multi-line string or a longer title that contains it does not count. A test written as a `do ... end` block (Ruby, Elixir) is warned about rather than compared, because its end cannot be told.
 
 Each kind of test must match both revisions. A renamed test file is read under its old path at the base.
 
@@ -194,6 +194,8 @@ Every changed file without a text diff (binary, symlink, submodule, mode-only):
 ```json
 {"file": "docs/diagram.png", "kind": "binary", "step": "docs", "summary": "What changed.", "reviewed": false, "evidence": "How it was checked, if it was."}
 ```
+
+`summary` is required text, `reviewed` is true or false, and `evidence` is text.
 
 ## result and verification
 
