@@ -685,6 +685,51 @@ class AssembleTest(unittest.TestCase):
         self.assertProblem(problems, "change 1: file and draft must be text")
 
 
+    # ------------------------------------------------------------------ review cycle 5
+    def test_a_skipped_test_is_changed_not_new_or_removed(self):
+        base = "test('adds', () => {\n  expect(f()).toBe(1)\n})\n"
+        head = "test.skip('adds', () => {\n  expect(f()).toBe(1)\n})\n"
+        ctx = self.ctx({"t.py": head}, {"t.py": base})
+        problems, _ = assemble.check_test(self.case("new", test="adds", line=1), "t", ctx)
+        self.assertProblem(problems, "is already declared in t.py at the base, so it is not new")
+        ctx = self.ctx({"t.py": base}, {"t.py": head})
+        problems, _ = assemble.check_test(self.case("removed", test="adds", baseLine=1, result=None), "t", ctx)
+        self.assertProblem(problems, "is still declared in t.py at the head, so it is not removed")
+        ctx = self.ctx({"t.py": head}, {"t.py": base})
+        self.assertEqual(assemble.check_test(self.case("changed", test="adds"), "t", ctx)[0], [])
+
+    def test_each_tables_are_declarations_and_their_edits_count(self):
+        base = "test.each([[1, 2], [2, 3]])('adds one', (a, b) => {\n  expect(f(a)).toBe(b)\n})\n"
+        head = "test.each([[1, 2], [5, 6]])('adds one', (a, b) => {\n  expect(f(a)).toBe(b)\n})\n"
+        ctx = self.ctx({"t.py": head}, {"t.py": base})
+        problems, _ = assemble.check_test(self.case("relevant", test="adds one"), "t", ctx)
+        self.assertProblem(problems, "so this PR edits it: list it as changed, not relevant")
+        self.assertEqual(assemble.check_test(self.case("changed", test="adds one"), "t", ctx)[0], [])
+        tagged = "test.each`\n  a | b\n  ${1} | ${2}\n`('adds one', ({a, b}) => {\n  expect(f(a)).toBe(b)\n})\n"
+        ctx = self.ctx({"t.py": tagged}, {"t.py": tagged})
+        self.assertEqual(assemble.check_test(self.case("relevant", test="adds one"), "t", ctx)[0], [])
+
+    def test_attribute_edits_count(self):
+        base = "[Fact]\npublic void TestUpload()\n{\n    Assert.Equal(1, F());\n}\n"
+        head = "[Fact(Skip = \"flaky\")]\npublic void TestUpload()\n{\n    Assert.Equal(1, F());\n}\n"
+        ctx = self.ctx({"t.py": head}, {"t.py": base})
+        problems, _ = assemble.check_test(self.case("relevant", test="TestUpload"), "t", ctx)
+        self.assertProblem(problems, "so this PR edits it")
+        self.assertEqual(assemble.check_test(self.case("changed", test="TestUpload"), "t", ctx)[0], [])
+
+    def test_step_label_must_be_text(self):
+        authored = copy.deepcopy(self.authored)
+        authored["steps"][0]["label"] = {"text": "1"}
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "label must be text")
+
+    def test_explanation_step_and_file_must_be_text(self):
+        authored = copy.deepcopy(self.authored)
+        self.explanation(authored, "reject", "src/upload.py")["file"] = ["src/upload.py"]
+        _, _, problems = self.run_assemble(authored=authored)
+        self.assertProblem(problems, "each explanation needs step and file as text")
+
+
 class ActionsStateTest(unittest.TestCase):
     def setUp(self):
         import types
@@ -705,6 +750,14 @@ class ActionsStateTest(unittest.TestCase):
     def test_overlong_keys_are_refused_not_cut(self):
         with self.assertRaises(RuntimeError):
             self.actions.clean_state({"viewed": {"k" * (self.actions.MAX_KEY + 1): "abcdef1"}})
+
+
+    def test_comments_on_an_earlier_version_say_so(self):
+        meta = {"head": "bbbbbbb"}
+        old = {"anchor": "item-reject-new-upload", "head": "aaaaaaa", "body": "Why?"}
+        self.assertIn("  - Written on an earlier version of the PR", self.actions.describe(old, meta))
+        same = dict(old, head="bbbbbbb")
+        self.assertNotIn("  - Written on an earlier version of the PR", self.actions.describe(same, meta))
 
 
 if __name__ == "__main__":

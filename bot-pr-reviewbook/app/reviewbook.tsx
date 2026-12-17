@@ -213,6 +213,8 @@ interface Comment {
   resolved?: boolean
   sent?: boolean
   context?: LineContext
+  /** The PR head when the comment was written. Line comments keep it in context.head. */
+  head?: string
 }
 interface State {
   theme: string
@@ -316,7 +318,9 @@ function Thread({
           <small>
             {c.sent ? 'Sent to bot · ' : ''}
             {c.resolved ? 'Resolved · ' : ''}
-            {c.context && c.context.head !== d.meta.head ? 'Made on an earlier version · ' : ''}
+            {(c.context?.head ?? c.head) && (c.context?.head ?? c.head) !== d.meta.head
+              ? 'Made on an earlier version · '
+              : ''}
             {new Date(c.ts).toLocaleString()}
           </small>
           <p>{c.text}</p>
@@ -351,6 +355,7 @@ function Thread({
                     text: text.trim(),
                     ts: new Date().toISOString(),
                     context,
+                    head: d.meta.head,
                   })
                 ) {
                   setText('')
@@ -1520,7 +1525,7 @@ function StepView({ s, viewedButton }: { s: Step; viewedButton: (id: string) => 
       ))}
       <div className="step-code">
         {s.blocks.map(b => (
-          <Diff block={b} key={b.id} startCollapsed={b.support} />
+          <Diff block={b} key={b.anchor} startCollapsed={b.support} />
         ))}
       </div>
       <VerdictView s={s} />

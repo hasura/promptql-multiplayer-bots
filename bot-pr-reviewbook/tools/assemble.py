@@ -199,6 +199,9 @@ def declarations(lines, title):
         re.compile(r"^\s*" + TEST_CALLS + r"\s*\(?\s*(['\"`])" + t + r"\1"),
     ]
     call_open = re.compile(r"^\s*" + TEST_CALLS + r"\s*\(\s*$")
+    each_start = re.compile(r"^\s*(?:[\w$]+\.)*(?:it|test|describe)(?:\.[\w$]+)*\.each\s*[(`]")
+    each_call = re.compile(r"^\s*(?:[\w$]+\.)*(?:it|test|describe)(?:\.[\w$]+)*\.each\s*"
+                           r"(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|`[^`]*`)\s*\(\s*(['\"`])" + t + r"\1")
     title_next = re.compile(r"^\s*(['\"`])" + t + r"\1")
     out, in_block = [], False
     for i, line in enumerate(lines):
@@ -212,6 +215,8 @@ def declarations(lines, title):
         if COMMENT_LINE.match(line):
             continue
         if any(p.match(line) for p in patterns):
+            out.append(i)
+        elif each_start.match(line) and each_call.match("\n".join(lines[i:i + 200])):
             out.append(i)
         elif call_open.match(line):
             j = i + 1
@@ -275,7 +280,8 @@ def test_span(lines, i):
         s = lines[j].strip()
         if not s:
             break
-        if indent(lines[j]) == base and (s.startswith("@") or s.startswith("#[")):
+        if indent(lines[j]) == base and (s.startswith("@") or s.startswith("#[")
+                                          or (s.startswith("[") and s.endswith("]"))):
             start = j
         elif not (indent(lines[j]) > base or (indent(lines[j]) == base and s[0] in CLOSE)):
             break  # lines deeper than the declaration, or closing brackets, may belong to a multi-line decorator
@@ -380,6 +386,7 @@ def check_test(t, label, ctx):
                 bad.append(f"test {name!r} is not declared in {where} at {rev} ({DECLARATION_HELP})")
             elif decls:
                 found[side] = (lines, decls)
+    declared = {side: len(found[side][1]) for side in found}
     for key, side, which in (("line", "head", "title"), ("baseLine", "base", "oldTitle")):
         n, where = t.get(key), files[side][0]
         if side not in wanted_sides:
@@ -412,6 +419,11 @@ def check_test(t, label, ctx):
         stays = f"is {'already' if gone == 'base' else 'still'} declared in {files[gone][0]} at {rev}, so it is not {change}"
         if gone in found and keep not in found:
             bad.append(f"test {title!r} {stays}")
+        elif gone in found and declared[gone] >= declared[keep]:
+            # As many declarations at the other revision: every occurrence there survives, perhaps with an
+            # edited declaration line such as test -> test.skip, so none of them is new or removed.
+            bad.append(f"test {title!r} {stays} (declared {declared[keep]} time(s) at the {keep} and "
+                       f"{declared[gone]} at the {gone}; an edited test is changed)")
         elif gone in found and len(found[keep][1]) == 1:
             mapped = line_map(found[keep][0], found[gone][0]).get(found[keep][1][0])
             if mapped in found[gone][1]:
@@ -662,8 +674,10 @@ def assemble(snapshot, authored, thread_id=None):
         gid = s.get("group")
         if gid is not None and gid not in glabel:
             problems.append(f"step {s.get('id')!r} names unknown group {gid!r}")
-        if s.get("label"):
-            label = s["label"]
+        if s.get("label") is not None and not as_text(s["label"]):
+            problems.append(f"step {s.get('id')!r}: label must be text")
+        if as_text(s.get("label")):
+            label = as_text(s["label"])
         elif gid in glabel:
             counters[gid] += 1
             label = f"{glabel[gid]}.{counters[gid]}"
@@ -710,7 +724,10 @@ def assemble(snapshot, authored, thread_id=None):
         if not isinstance(x, dict):
             problems.append("each explanation must be an object")
             continue
-        key = (x.get("step"), x.get("file"))
+        if not (as_text(x.get("step")) and as_text(x.get("file"))):
+            problems.append(f"each explanation needs step and file as text, got step={x.get('step')!r} file={x.get('file')!r}")
+            continue
+        key = (x["step"], x["file"])
         if key in explanations:
             problems.append(f"more than one explanation for {key[1]} in step {key[0]}; combine them into one")
             continue
