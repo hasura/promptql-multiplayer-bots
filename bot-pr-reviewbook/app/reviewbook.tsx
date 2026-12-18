@@ -1309,16 +1309,18 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
   const c = usePromptQlArtifact<{ comments: Comment[] }>(COMMENTS)
   const exec = usePromptQlExecuteProgram()
   const persist = usePromptQlExecuteProgram()
+  // The hook returns a new object on every render, so the memo depends on the loaded data, not on `c`.
+  const commentData = c.status === 'ready' ? c.data : undefined
   const comments = useMemo(() => {
     // A comment left on a step's finding in format 1 belongs to that step's verdict now. An anchor that is a
     // current step id, such as a step named finding-upload, stays on that step.
     const stepIds = new Set(d.steps.map(s => s.id))
     const legacy = (anchor: string) =>
       anchor.startsWith('finding-') && !stepIds.has(anchor) && stepIds.has(anchor.slice('finding-'.length))
-    return (c.status === 'ready' && Array.isArray(c.data?.comments) ? c.data.comments : []).map(x =>
+    return (Array.isArray(commentData?.comments) ? commentData.comments : []).map(x =>
       legacy(x.anchor) ? { ...x, anchor: 'verdict-' + x.anchor.slice('finding-'.length) } : x,
     )
-  }, [c, d.steps])
+  }, [commentData, d.steps])
   const pending = comments.filter(x => !x.resolved && !x.sent)
   const marks = useMemo(() => {
     // No prototype, so a step id such as `constructor` is never read as an inherited property.
