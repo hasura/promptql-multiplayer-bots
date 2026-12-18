@@ -1318,7 +1318,7 @@ function Workbook({ d, initial }: { d: Content; initial: State }) {
     return (c.status === 'ready' && Array.isArray(c.data?.comments) ? c.data.comments : []).map(x =>
       legacy(x.anchor) ? { ...x, anchor: 'verdict-' + x.anchor.slice('finding-'.length) } : x,
     )
-  }, [c.status, c.data, d.steps])
+  }, [c, d.steps])
   const pending = comments.filter(x => !x.resolved && !x.sent)
   const marks = useMemo(() => {
     // No prototype, so a step id such as `constructor` is never read as an inherited property.
